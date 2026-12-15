@@ -1,38 +1,47 @@
 {
 	"name": "stratchat",
-	"description": "Chat with other users in real-time using Durable Objects and PartyKit.",
-	"cloudflare": {
-		"label": "Durable Chat App",
-		"products": [
-			"Workers",
-			"Durable Objects"
-		],
-		"categories": [],
-		"preview_icon_url": "https://imagedelivery.net/wSMYJvS3Xw-n339CbDyDIA/4554c09f-835e-45bc-b0a2-7c86e374ca00/public",
-		"preview_image_url": "https://imagedelivery.net/wSMYJvS3Xw-n339CbDyDIA/a4f0dac8-ca71-4001-ac95-4036c400ed00/preview",
-		"publish": true
+	"description": "Cross-platform IM for humans and personal/A2A Agents powered by Cloudflare Workers, Hono, Drizzle, PartyServer, and Durable Objects.",
+	"private": true,
+	"type": "module",
+	"scripts": {
+		"dev": "npm run db:migrate:local && vite --host",
+		"build": "tsc -b && vite build",
+		"check": "tsc -b && vite build && wrangler deploy --dry-run",
+		"cf-typegen": "wrangler types ./src/worker/worker-configuration.d.ts",
+		"db:generate": "drizzle-kit generate",
+		"db:ensure": "wrangler d1 info stratchat-db --json >/dev/null 2>&1 || wrangler d1 create stratchat-db",
+		"r2:ensure": "wrangler r2 bucket info stratchat-media >/dev/null 2>&1 || wrangler r2 bucket create stratchat-media",
+		"db:migrate:local": "wrangler d1 migrations apply DB --local --force",
+		"db:migrate:remote": "wrangler d1 migrations apply DB --remote --force",
+		"secrets:init": "./scripts/secrets.sh init",
+		"secrets:check": "./scripts/secrets.sh check",
+		"secrets:push": "./scripts/secrets.sh push",
+		"deploy": "./scripts/deploy.sh",
+		"e2e": "node --experimental-strip-types scripts/e2e.ts"
 	},
 	"dependencies": {
-		"nanoid": "5.1.6",
-		"partyserver": "0.5.10",
-		"partysocket": "1.1.6",
-		"react": "19.2.1",
-		"react-dom": "19.2.1",
-		"react-router": "7.18.5"
+		"@hono/zod-validator": "^0.4.3",
+		"drizzle-orm": "^0.41.0",
+		"hono": "^4.11.1",
+		"jose": "^6.0.10",
+		"nanoid": "^5.1.6",
+		"partyserver": "^0.5.10",
+		"partysocket": "^1.1.6",
+		"react": "^19.2.1",
+		"react-dom": "^19.2.1",
+		"resend": "^4.2.0",
+		"zod": "^3.24.2"
 	},
 	"devDependencies": {
+		"@cloudflare/vite-plugin": "^1.52.1",
 		"@cloudflare/workers-types": "^5.20261102.1",
-		"@types/react": "19.2.7",
-		"@types/react-dom": "19.2.3",
-		"esbuild": "0.27.0",
-		"typescript": "5.9.3",
-		"wrangler": "4.136.1"
-	},
-	"private": true,
-	"scripts": {
-		"cf-typegen": "wrangler types ./src/server/worker-configuration.d.ts",
-		"check": "tsc --project src/client && tsc --project src/server && wrangler deploy --dry-run",
-		"deploy": "wrangler deploy",
-		"dev": "wrangler dev"
+		"@types/node": "^22.13.0",
+		"@types/react": "^19.2.7",
+		"@types/react-dom": "^19.2.3",
+		"@vitejs/plugin-react": "^4.3.4",
+		"drizzle-kit": "^0.30.6",
+		"typescript": "^5.9.3",
+		"vite": "^7.0.0",
+		"wrangler": "^4.136.1"
 	}
 }

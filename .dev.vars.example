@@ -1,0 +1,10 @@
+# Copy to .dev.vars for local development (`wrangler dev` / `vite`)
+SESSION_SECRET=dev-local-session-secret-change-me-32chars
+# Optional: leave empty in local dev to log OTP codes to console instead of sending via Resend
+RESEND_API_KEY=
+EMAIL_FROM=StratChat <noreply@stratchat.app>
+# App Store review bypass (optional)
+REVIEW_EMAIL=review@stratchat.app
+REVIEW_OTP=123456
+# Set to "1" in local dev to allow returning OTP in debug header/response when RESEND_API_KEY is unset
+DEV_EXPOSE_OTP=1
