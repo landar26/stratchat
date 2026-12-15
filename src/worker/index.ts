@@ -1,3 +1,4 @@
+import { mediaRoutes } from "./routes/media";
 import { drizzle } from "drizzle-orm/d1";
 import { Hono } from "hono";
 import { cors } from "hono/cors";
@@ -48,11 +49,10 @@ app.onError((err, c) => {
 	);
 });
 
-app.get("/api/v1/health", (c) =>
-	c.json({ ok: true, service: "stratchat", ts: Date.now() }),
-);
+app.get("/api/v1/health", (c) => c.json({ ok: true, service: "stratchat", ts: Date.now() }));
 
 app.route("/api/v1/auth", authRoutes);
+app.route("/api/v1/media", mediaRoutes);
 app.route("/api/v1/devices", deviceRoutes);
 app.route("/api/v1/friends", friendRoutes);
 app.route("/api/v1/conversations", conversationRoutes);
@@ -64,18 +64,27 @@ app.route("/api/v1", grantRoutes);
 
 // Apple Universal Links (AASA) for /a/:slug Agent Share Links
 app.get("/.well-known/apple-app-site-association", (c) => {
-	const teamId = c.env.APPLE_TEAM_ID?.trim() || c.env.APNS_TEAM_ID?.trim() || "TEAMID";
-	const bundleId = c.env.APNS_BUNDLE_ID?.trim() || "app.stratchat.ios";
+	const teamId = c.env.APPLE_TEAM_ID?.trim() || c.env.APNS_TEAM_ID?.trim() || "U26MT4R2WR";
+	const bundleId = c.env.APNS_BUNDLE_ID?.trim() || "com.nbtxy.stratchat";
 	return c.json({
 		applinks: {
 			details: [
 				{
-					appIDs: [`${teamId}.${bundleId}`],
-					components: [{ "/": "/a/*", comment: "StratChat Agent Share Card" }],
+					appIDs: [
+						`${teamId}.${bundleId}`,
+						`${teamId}.${c.env.APNS_MAC_BUNDLE_ID || "com.nbtxy.stratchat.mac"}`,
+					],
+					components: [{ "/": "/a/*", comment: "StratChat Agent Share Card" }, { "/": "/u/*" }],
 				},
 			],
 		},
 	});
+});
+
+app.get("/u/:handle", (c) => {
+	const handle = c.req.param("handle");
+	if (!/^[a-z0-9][a-z0-9_.-]{2,31}$/.test(handle)) return c.notFound();
+	return c.redirect(`/web/u/${handle}`);
 });
 
 // Public SSR OpenGraph landing page for Agent Share Links (/a/:slug?t=...)
@@ -97,12 +106,9 @@ app.get("/a/:slug", async (c) => {
 			`由 ${resolved.owner?.display_name || resolved.owner?.handle || "StratChat 用户"} 分享的个人 Agent`,
 	);
 	const statusBadge = resolved.online ? "在线" : "离线";
-	const transportBadge =
-		resolved.transport_type === "local_harness" ? "本机 Harness" : "A2A Agent";
+	const transportBadge = resolved.transport_type === "local_harness" ? "本机 Harness" : "A2A Agent";
 	const ownerLabel = escapeHtml(
-		resolved.owner?.handle
-			? `@${resolved.owner.handle}`
-			: resolved.owner?.display_name || "StratChat",
+		resolved.owner?.handle ? `@${resolved.owner.handle}` : resolved.owner?.display_name || "StratChat",
 	);
 
 	return c.html(`<!doctype html>
@@ -111,6 +117,8 @@ app.get("/a/:slug", async (c) => {
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>${title}</title>
+  <meta name="referrer" content="no-referrer" />
+  <meta property="og:image" content="${escapeHtml(new URL(c.req.url).origin)}/og-icon.png" />
   <meta property="og:title" content="${title}" />
   <meta property="og:description" content="${desc}" />
   <meta property="og:type" content="website" />

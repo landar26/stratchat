@@ -1,9 +1,4 @@
-import {
-	type Connection,
-	type ConnectionContext,
-	Server,
-	type WSMessage,
-} from "partyserver";
+import { type Connection, type ConnectionContext, Server, type WSMessage } from "partyserver";
 import type {
 	ConversationMessage,
 	MessageType,
@@ -14,6 +9,7 @@ import type {
 	WsSyncPullPayload,
 } from "../../shared/protocol";
 import type { Env } from "../env";
+import { sendApnsPushToUser } from "../lib/apns";
 import { prefixedId } from "../lib/crypto";
 import { MAX_MESSAGE_LENGTH, MAX_SYNC_BATCH } from "../limits";
 
@@ -55,9 +51,7 @@ export class ConversationDO extends Server<Env> {
 
 	private ensureSchema(): void {
 		if (this.schemaReady) return;
-		this.ctx.setWebSocketAutoResponse(
-			new WebSocketRequestResponsePair("ping", "pong"),
-		);
+		this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
 
 		this.ctx.storage.sql.exec(`
 			CREATE TABLE IF NOT EXISTS messages (
@@ -110,10 +104,7 @@ export class ConversationDO extends Server<Env> {
 		return Number(row?.latest_seq ?? 0);
 	}
 
-	private toMessage(
-		row: MessageRow,
-		conversationId: string,
-	): ConversationMessage {
+	private toMessage(row: MessageRow, conversationId: string): ConversationMessage {
 		return {
 			seq: Number(row.seq),
 			message_id: String(row.message_id),
@@ -138,15 +129,11 @@ export class ConversationDO extends Server<Env> {
 		return JSON.stringify(msg);
 	}
 
-	async onConnect(
-		connection: Connection<ConnState>,
-		ctx: ConnectionContext,
-	): Promise<void> {
+	async onConnect(connection: Connection<ConnState>, ctx: ConnectionContext): Promise<void> {
 		const userId = ctx.request.headers.get("x-stratchat-user-id");
 		const sessionId = ctx.request.headers.get("x-stratchat-session-id");
 		const deviceId = ctx.request.headers.get("x-stratchat-device-id") ?? "";
-		const conversationId =
-			ctx.request.headers.get("x-stratchat-conversation-id") ?? this.name;
+		const conversationId = ctx.request.headers.get("x-stratchat-conversation-id") ?? this.name;
 
 		if (!userId || !sessionId) {
 			connection.close(4401, "Unauthorized");
@@ -179,11 +166,43 @@ export class ConversationDO extends Server<Env> {
 		}
 	}
 
-	private queryMessages(
-		conversationId: string,
-		sinceSeq: number,
-		limit: number,
-	): ConversationMessage[] {
+	async disconnectSession(sessionId: string) {
+		for (const conn of this.getConnections<ConnState>()) {
+			if (conn.state?.sessionId === sessionId) {
+				conn.send(this.envelope("session.revoked", {}));
+				conn.close(4401, "Session revoked");
+			}
+		}
+	}
+
+	// Exclude links, attachment metadata and approval cards. Never include pre-join messages.
+	async groupContext(joinedAt: number, beforeSeq: number) {
+		this.ensureSchema();
+		return this.ctx.storage.sql
+			.exec<{ sender_type: string; content: string }>(
+				`SELECT sender_type, substr(content,1,600) AS content FROM messages
+             WHERE created_at > ? AND seq < ? AND type IN ('text','markdown')
+             AND sender_type IN ('user','agent') ORDER BY seq DESC LIMIT 20`,
+				joinedAt,
+				beforeSeq,
+			)
+			.toArray()
+			.reverse();
+	}
+
+	async replyAgent(messageId: string): Promise<string | null> {
+		this.ensureSchema();
+		return (
+			this.ctx.storage.sql
+				.exec<{ sender_id: string }>(
+					"SELECT sender_id FROM messages WHERE message_id=? AND sender_type='agent'",
+					messageId,
+				)
+				.toArray()[0]?.sender_id ?? null
+		);
+	}
+
+	private queryMessages(conversationId: string, sinceSeq: number, limit: number): ConversationMessage[] {
 		const safeLimit = Math.min(Math.max(1, limit), MAX_SYNC_BATCH);
 		const rows = this.ctx.storage.sql
 			.exec<MessageRow>(
@@ -212,7 +231,9 @@ export class ConversationDO extends Server<Env> {
 		};
 	}
 
-	async appendMessage(input: AppendMessageInput): Promise<ConversationMessage> {
+	async appendMessage(
+		input: AppendMessageInput,
+	): Promise<ConversationMessage & { duplicate?: boolean }> {
 		this.ensureSchema();
 		const conversationId = this.getConversationId(input.conversationId);
 		const content = input.content.trim();
@@ -220,6 +241,15 @@ export class ConversationDO extends Server<Env> {
 			throw new Error("Invalid message length.");
 		}
 
+		if (input.senderType === "user") {
+			const denied = await this.env.DB.prepare(
+				`SELECT 1 FROM conversations c LEFT JOIN friendships f ON c.dm_key='dm_human:' || f.pair_key
+				 WHERE c.conversation_id=? AND c.type='dm_human' AND COALESCE(f.status, '')<>'accepted'`,
+			)
+				.bind(conversationId)
+				.first();
+			if (denied) throw new Error("双方已不是好友，无法发送私聊消息");
+		}
 		const existing = this.ctx.storage.sql
 			.exec<MessageRow>(
 				`SELECT seq, message_id, client_msg_id, sender_id, sender_type, type, content, metadata_json, created_at
@@ -229,7 +259,8 @@ export class ConversationDO extends Server<Env> {
 			.toArray()[0];
 
 		if (existing) {
-			return this.toMessage(existing, conversationId);
+			if (existing.sender_id !== input.senderId) throw new Error("Message identifier conflict.");
+			return { ...this.toMessage(existing, conversationId), duplicate: true };
 		}
 
 		const now = Date.now();
@@ -253,11 +284,23 @@ export class ConversationDO extends Server<Env> {
 			.toArray()[0];
 
 		const message = this.toMessage(inserted, conversationId);
+		await this.env.DB.prepare(
+			`UPDATE conversations SET latest_seq=?, last_preview=?, last_sender_id=?, updated_at=?
+			 WHERE conversation_id=? AND latest_seq < ?`,
+		)
+			.bind(
+				message.seq,
+				message.content.slice(0, 160),
+				message.sender_id,
+				now,
+				conversationId,
+				message.seq,
+			)
+			.run();
 		this.broadcast(this.envelope("message.created", message));
 
 		// Fan out inbox updates to human members in the background
-		const memberUserIds =
-			input.memberUserIds ?? (await this.loadMemberUserIds(conversationId));
+		const memberUserIds = input.memberUserIds ?? (await this.loadMemberUserIds(conversationId));
 		this.ctx.waitUntil(this.notifyMembersInbox(memberUserIds, message));
 
 		return message;
@@ -292,7 +335,15 @@ export class ConversationDO extends Server<Env> {
 				)
 				.toArray()[0];
 			const msg = this.toMessage(updated, conversationId);
+			await this.env.DB.prepare(
+				"UPDATE conversations SET last_preview=? WHERE conversation_id=? AND latest_seq=?",
+			)
+				.bind(msg.content.slice(0, 160), conversationId, msg.seq)
+				.run();
 			this.broadcast(this.envelope("message.updated", msg));
+			this.ctx.waitUntil(
+				this.notifyMembersInbox(await this.loadMemberUserIds(conversationId), msg, "message.updated"),
+			);
 			return msg;
 		}
 
@@ -315,7 +366,15 @@ export class ConversationDO extends Server<Env> {
 		this.ensureSchema();
 		const cid = this.getConversationId(conversationId);
 		const latest = this.getLatestSeq();
-		const clamped = Math.max(0, Math.min(lastReadSeq, latest));
+		const old =
+			this.ctx.storage.sql
+				.exec<{ last_read_seq: number }>(
+					"SELECT last_read_seq FROM read_cursors WHERE principal_id=?",
+					userId,
+				)
+				.toArray()[0]?.last_read_seq ?? 0;
+		const clamped = Math.max(old, Math.min(Math.trunc(lastReadSeq), latest));
+		if (!Number.isFinite(clamped) || clamped === old) return { last_read_seq: old };
 		const now = Date.now();
 
 		this.ctx.storage.sql.exec(
@@ -337,15 +396,19 @@ export class ConversationDO extends Server<Env> {
 			}),
 		);
 
+		await this.env.DB.prepare(
+			`UPDATE conversation_members SET last_read_seq = MAX(last_read_seq, ?)
+			 WHERE conversation_id = ? AND principal_id = ?`,
+		)
+			.bind(clamped, cid, userId)
+			.run();
+		const inbox = this.env.USER_INBOX.get(this.env.USER_INBOX.idFromName(userId));
 		this.ctx.waitUntil(
-			this.env.DB.prepare(
-				`UPDATE conversation_members
-				 SET last_read_seq = MAX(last_read_seq, ?)
-				 WHERE conversation_id = ? AND principal_id = ?`,
-			)
-				.bind(clamped, cid, userId)
-				.run()
-				.catch(() => undefined),
+			inbox.pushEvent("conversation.read", {
+				conversation_id: cid,
+				user_id: userId,
+				last_read_seq: clamped,
+			}),
 		);
 
 		return { last_read_seq: clamped };
@@ -364,20 +427,43 @@ export class ConversationDO extends Server<Env> {
 	private async notifyMembersInbox(
 		memberUserIds: string[],
 		message: ConversationMessage,
+		event = "message.created",
 	): Promise<void> {
+		if (event === "message.created" && message.sender_type === "user" && this.env.APNS_KEY_ID) {
+			const rows = await this.env.DB.prepare(
+				`SELECT u.user_id, u.handle, c.type, c.title FROM conversation_members m
+				 JOIN users u ON m.principal_id=u.user_id JOIN conversations c ON c.conversation_id=m.conversation_id
+				 WHERE m.conversation_id=? AND m.principal_id<>?`,
+			)
+				.bind(message.conversation_id, message.sender_id)
+				.all<{ user_id: string; handle: string; type: string; title: string }>();
+			const mentions = message.content.toLowerCase().match(/@[a-z0-9_.-]+/g) ?? [];
+			for (const peer of rows.results) {
+				if (
+					peer.type === "dm_human" ||
+					(peer.type === "group" && mentions.some((m) => m === "@" + peer.handle))
+				) {
+					this.ctx.waitUntil(
+						sendApnsPushToUser(this.env, peer.user_id, {
+							title: peer.title || "收到新消息",
+							body: message.content.slice(0, 140),
+							threadId: message.conversation_id,
+							data: { conversation_id: message.conversation_id, message_id: message.message_id },
+						}),
+					);
+				}
+			}
+		}
 		await Promise.allSettled(
 			memberUserIds.map(async (uid) => {
 				const inboxId = this.env.USER_INBOX.idFromName(uid);
 				const stub = this.env.USER_INBOX.get(inboxId);
-				await stub.pushEvent("message.created", message);
+				await stub.pushEvent(event, message);
 			}),
 		);
 	}
 
-	async onMessage(
-		connection: Connection<ConnState>,
-		raw: WSMessage,
-	): Promise<void> {
+	async onMessage(connection: Connection<ConnState>, raw: WSMessage): Promise<void> {
 		if (typeof raw !== "string") return;
 		if (raw === "ping") {
 			connection.send("pong");
@@ -393,9 +479,7 @@ export class ConversationDO extends Server<Env> {
 		try {
 			parsed = JSON.parse(raw) as WsEnvelope<unknown>;
 		} catch {
-			connection.send(
-				this.envelope("error", { code: "invalid_json", message: "Invalid JSON frame." }),
-			);
+			connection.send(this.envelope("error", { code: "invalid_json", message: "Invalid JSON frame." }));
 			return;
 		}
 
@@ -404,11 +488,7 @@ export class ConversationDO extends Server<Env> {
 				const p = parsed.payload as WsSyncPullPayload;
 				const sinceSeq = Math.max(0, Number(p?.since_seq ?? 0));
 				const limit = Number(p?.limit ?? 50);
-				const messages = this.queryMessages(
-					state.conversationId,
-					sinceSeq,
-					limit,
-				);
+				const messages = this.queryMessages(state.conversationId, sinceSeq, limit);
 				connection.send(
 					this.envelope("sync.batch", {
 						conversation_id: state.conversationId,
@@ -422,7 +502,11 @@ export class ConversationDO extends Server<Env> {
 
 			if (parsed.event === "message.send") {
 				const p = parsed.payload as WsSendMessagePayload;
-				if (!p?.client_msg_id || typeof p.content !== "string") {
+				if (
+					!p?.client_msg_id ||
+					typeof p.content !== "string" ||
+					!["text", "markdown"].includes(p.type ?? "text")
+				) {
 					connection.send(
 						this.envelope("error", {
 							code: "invalid_payload",
@@ -452,11 +536,7 @@ export class ConversationDO extends Server<Env> {
 
 			if (parsed.event === "conversation.read") {
 				const p = parsed.payload as WsReadCursorPayload;
-				await this.markRead(
-					state.conversationId,
-					state.userId,
-					Number(p?.last_read_seq ?? 0),
-				);
+				await this.markRead(state.conversationId, state.userId, Number(p?.last_read_seq ?? 0));
 				return;
 			}
 		} catch (err) {

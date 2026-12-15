@@ -7,11 +7,12 @@ DIR="$(cd "$(dirname "$0")/.." && pwd)"
 PROD_FILE="$DIR/.prod.vars"
 
 REQUIRED_KEYS=(SESSION_SECRET RESEND_API_KEY EMAIL_FROM)
-OPTIONAL_KEYS=(APNS_KEY_ID APNS_TEAM_ID APNS_BUNDLE_ID APNS_KEY_PEM APPLE_TEAM_ID REVIEW_EMAIL REVIEW_OTP)
+OPTIONAL_KEYS=(R2_ACCOUNT_ID R2_ACCESS_KEY_ID R2_SECRET_ACCESS_KEY R2_BUCKET APNS_MAC_BUNDLE_ID APNS_KEY_ID APNS_TEAM_ID APNS_BUNDLE_ID APNS_KEY_PEM APPLE_TEAM_ID REVIEW_EMAIL REVIEW_OTP)
 
 case "$CMD" in
   init)
     if [[ ! -f "$PROD_FILE" ]]; then
+      umask 077
       cp "$DIR/.prod.vars.example" "$PROD_FILE"
       SECRET="$(openssl rand -hex 32)"
       sed -i.bak "s/^SESSION_SECRET=$/SESSION_SECRET=$SECRET/" "$PROD_FILE" && rm -f "$PROD_FILE.bak"
@@ -60,6 +61,7 @@ case "$CMD" in
         if (eq <= 0) continue;
         const k = trimmed.slice(0, eq).trim();
         const v = trimmed.slice(eq + 1).trim();
+        if (k === "DEV_EXPOSE_OTP" && v === "1") throw new Error("生产环境不能启用开发验证码");
         if (v) out[k] = v;
       }
       fs.writeFileSync(process.argv[2], JSON.stringify(out));

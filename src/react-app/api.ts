@@ -1,4 +1,5 @@
 export interface StoredSession {
+	sessionId?: string;
 	accessToken: string;
 	refreshToken: string;
 	userId: string;
@@ -23,6 +24,35 @@ export function saveSession(session: StoredSession | null): void {
 	localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
 }
 
+let refreshing: Promise<StoredSession | null> | undefined;
+async function renew(session: StoredSession): Promise<StoredSession | null> {
+	const current = loadSession();
+	if (!current || current.userId !== session.userId) return null;
+	if (current.refreshToken !== session.refreshToken) return current;
+	if (!refreshing) {
+		refreshing = (async () => {
+			const ref = await fetch("/api/v1/auth/refresh", {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify({ refresh_token: session.refreshToken }),
+			});
+			if (loadSession()?.refreshToken !== session.refreshToken) return null;
+			if (!ref.ok) {
+				if (ref.status === 401) saveSession(null);
+				return null;
+			}
+			const data = (await ref.json()) as { access_token: string; refresh_token: string };
+			const next = { ...session, accessToken: data.access_token, refreshToken: data.refresh_token };
+			saveSession(next);
+			return next;
+		})().finally(() => {
+			refreshing = undefined;
+		});
+	}
+	const result = await refreshing;
+	return result?.userId === session.userId ? result : null;
+}
+
 export async function apiFetch<T = Record<string, unknown>>(
 	path: string,
 	options: { method?: string; body?: unknown; auth?: boolean } = {},
@@ -42,33 +72,14 @@ export async function apiFetch<T = Record<string, unknown>>(
 	let res = await doReq(session?.accessToken);
 
 	if (res.status === 401 && session?.refreshToken) {
-		const ref = await fetch("/api/v1/auth/refresh", {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify({ refresh_token: session.refreshToken }),
-		});
-		if (ref.ok) {
-			const data = (await ref.json()) as {
-				access_token: string;
-				refresh_token: string;
-			};
-			saveSession({
-				...session,
-				accessToken: data.access_token,
-				refreshToken: data.refresh_token,
-			});
-			res = await doReq(data.access_token);
-		} else {
-			saveSession(null);
-		}
+		const updated = await renew(session);
+		if (updated) res = await doReq(updated.accessToken);
 	}
 
 	const text = await res.text();
 	const json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
 	if (!res.ok) {
-		throw new Error(
-			(json.message as string) || (json.error as string) || `HTTP ${res.status}`,
-		);
+		throw new Error((json.message as string) || (json.error as string) || `HTTP ${res.status}`);
 	}
 	return json as T;
 }

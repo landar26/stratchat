@@ -38,16 +38,15 @@ export async function discoverA2AAgentCard(
 ): Promise<A2AAgentCard> {
 	const base = validateA2AEndpointUrl(endpointUrl, options);
 	const origin = base.origin;
-	const candidates = [
-		`${origin}/.well-known/agent-card.json`,
-		`${origin}/.well-known/agent.json`,
-	];
+	const candidates = [`${origin}/.well-known/agent-card.json`, `${origin}/.well-known/agent.json`];
 
 	let lastErr = "Agent card not found";
 	for (const url of candidates) {
 		try {
 			const res = await fetch(url, {
 				method: "GET",
+				redirect: "manual",
+				signal: AbortSignal.timeout(5000),
 				headers: buildAuthHeaders(auth),
 			});
 			if (res.ok) {
@@ -77,6 +76,7 @@ export async function invokeRemoteA2A(
 	endpointUrl: string,
 	params: {
 		taskId: string;
+		resumeTaskId?: string;
 		contextId: string;
 		message: A2AMessage;
 		stream?: boolean;
@@ -99,7 +99,13 @@ export async function invokeRemoteA2A(
 		params: {
 			id: params.taskId,
 			contextId: params.contextId,
-			message: params.message,
+			message: {
+				kind: "message",
+				messageId: crypto.randomUUID(),
+				contextId: params.contextId,
+				taskId: params.resumeTaskId,
+				...params.message,
+			},
 			...(params.pushNotificationUrl
 				? {
 						configuration: {
@@ -115,6 +121,8 @@ export async function invokeRemoteA2A(
 
 	const res = await fetch(target.toString(), {
 		method: "POST",
+		signal: AbortSignal.timeout(600000),
+		redirect: "manual",
 		headers: buildAuthHeaders(params.auth),
 		body: JSON.stringify(rpcBody),
 	});
@@ -133,8 +141,9 @@ export async function invokeRemoteA2A(
 
 		while (true) {
 			const { value, done } = await reader.read();
-			if (done) break;
-			buffer += decoder.decode(value, { stream: true });
+			buffer += decoder.decode(value, { stream: !done });
+			if (done) buffer += "\n\n";
+			buffer = buffer.replace(/\r\n/g, "\n");
 
 			let sep = buffer.indexOf("\n\n");
 			while (sep !== -1) {
@@ -149,13 +158,9 @@ export async function invokeRemoteA2A(
 						const result = envelope.result as Record<string, unknown> | undefined;
 						if (!result) continue;
 						if (result.kind === "status-update") {
-							await callbacks.onStatusUpdate?.(
-								result as unknown as A2ATaskStatusUpdateEvent,
-							);
+							await callbacks.onStatusUpdate?.(result as unknown as A2ATaskStatusUpdateEvent);
 						} else if (result.kind === "artifact-update") {
-							await callbacks.onArtifactUpdate?.(
-								result as unknown as A2ATaskArtifactUpdateEvent,
-							);
+							await callbacks.onArtifactUpdate?.(result as unknown as A2ATaskArtifactUpdateEvent);
 						} else if (result.id && result.status) {
 							finalTask = result as unknown as A2ATask;
 						}
@@ -165,16 +170,20 @@ export async function invokeRemoteA2A(
 				}
 				sep = buffer.indexOf("\n\n");
 			}
+			if (done) break;
 		}
 		return finalTask;
 	}
 
 	const json = (await res.json()) as {
-		result?: A2ATask;
+		result?: A2ATask | A2AMessage;
 		error?: { code: number; message: string };
 	};
 	if (json.error) {
 		throw new Error(`A2A JSON-RPC error ${json.error.code}: ${json.error.message}`);
+	}
+	if (json.result && "parts" in json.result) {
+		return { id: params.taskId, status: { state: "completed", message: json.result } };
 	}
 	return json.result ?? null;
 }
@@ -188,6 +197,7 @@ export async function cancelRemoteA2ATask(
 	const target = validateA2AEndpointUrl(endpointUrl, options);
 	await fetch(target.toString(), {
 		method: "POST",
+		redirect: "manual",
 		headers: buildAuthHeaders(auth),
 		body: JSON.stringify({
 			jsonrpc: "2.0",
@@ -196,4 +206,21 @@ export async function cancelRemoteA2ATask(
 			params: { id: taskId },
 		}),
 	});
+}
+
+export async function pollA2A(
+	endpoint: string,
+	id: string,
+	auth: A2ARemoteAuth | undefined,
+	allowLocal: boolean,
+) {
+	const res = await fetch(validateA2AEndpointUrl(endpoint, { allowLocal }).toString(), {
+		method: "POST",
+		redirect: "manual",
+		headers: buildAuthHeaders(auth),
+		signal: AbortSignal.timeout(8000),
+		body: JSON.stringify({ jsonrpc: "2.0", id, method: "tasks/get", params: { id } }),
+	});
+	if (!res.ok) return null;
+	return ((await res.json()) as { result?: A2ATask }).result;
 }

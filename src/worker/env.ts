@@ -7,6 +7,10 @@ import type { UserInboxDO } from "./do/UserInboxDO";
 export interface Env {
 	DB: D1Database;
 	MEDIA: R2Bucket;
+	R2_ACCOUNT_ID?: string;
+	R2_ACCESS_KEY_ID?: string;
+	R2_SECRET_ACCESS_KEY?: string;
+	R2_BUCKET?: string;
 	ASSETS: Fetcher;
 	CONVERSATIONS: DurableObjectNamespace<ConversationDO>;
 	USER_INBOX: DurableObjectNamespace<UserInboxDO>;
@@ -21,6 +25,7 @@ export interface Env {
 	APNS_KEY_ID?: string;
 	APNS_TEAM_ID?: string;
 	APNS_BUNDLE_ID?: string;
+	APNS_MAC_BUNDLE_ID?: string;
 	APPLE_TEAM_ID?: string;
 }
 

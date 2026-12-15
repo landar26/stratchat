@@ -8,3 +8,10 @@ REVIEW_EMAIL=review@stratchat.app
 REVIEW_OTP=123456
 # Set to "1" in local dev to allow returning OTP in debug header/response when RESEND_API_KEY is unset
 DEV_EXPOSE_OTP=1
+
+# Configure S3-compatible presigned R2 transfer in production. Allow PUT and GET from the web origin in bucket CORS.
+R2_ACCOUNT_ID=
+R2_BUCKET=stratchat-media
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+APNS_MAC_BUNDLE_ID=com.nbtxy.stratchat.mac

@@ -1,0 +1,18 @@
+SESSION_SECRET=
+RESEND_API_KEY=
+EMAIL_FROM=
+
+# Use the same R2 bucket as the MEDIA binding. Web uploads require bucket CORS.
+R2_ACCOUNT_ID=
+R2_BUCKET=stratchat-media
+R2_ACCESS_KEY_ID=
+R2_SECRET_ACCESS_KEY=
+
+APPLE_TEAM_ID=
+APNS_TEAM_ID=
+APNS_BUNDLE_ID=com.nbtxy.stratchat
+APNS_MAC_BUNDLE_ID=com.nbtxy.stratchat.mac
+APNS_KEY_ID=
+APNS_KEY_PEM=
+REVIEW_EMAIL=
+REVIEW_OTP=
