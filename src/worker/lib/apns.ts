@@ -47,18 +47,19 @@ export async function sendApnsPushToUser(
 ): Promise<{ sent: number; skipped: boolean }> {
 	const bundleId = env.APNS_BUNDLE_ID?.trim();
 	const jwt = await getApnsJwt(env).catch(() => null);
-	if (!jwt || !bundleId) {
+	if (!jwt || (!bundleId && !env.APNS_MAC_BUNDLE_ID)) {
 		return { sent: 0, skipped: true };
 	}
 
 	const { results } = await env.DB.prepare(
-		`SELECT session_id, apns_token, apns_env
+		`SELECT session_id, platform, apns_token, apns_env
 		 FROM sessions
-		 WHERE user_id = ? AND revoked_at IS NULL AND apns_token IS NOT NULL`,
+		 WHERE user_id = ? AND revoked_at IS NULL AND apns_token IS NOT NULL AND expires_at > ?`,
 	)
-		.bind(userId)
+		.bind(userId, Date.now())
 		.all<{
 			session_id: string;
+			platform: string;
 			apns_token: string;
 			apns_env: string | null;
 		}>();
@@ -67,6 +68,8 @@ export async function sendApnsPushToUser(
 		return { sent: 0, skipped: false };
 	}
 
+	const inbox = env.USER_INBOX.get(env.USER_INBOX.idFromName(userId));
+	const foreground = new Set(await inbox.foregroundSessions().catch(() => []));
 	const body = JSON.stringify({
 		aps: {
 			alert: { title: payload.title, body: payload.body },
@@ -80,15 +83,16 @@ export async function sendApnsPushToUser(
 	let sent = 0;
 	await Promise.allSettled(
 		results.map(async (row) => {
+			if (foreground.has(row.session_id)) return;
+			const topic = row.platform === "macos" ? env.APNS_MAC_BUNDLE_ID : bundleId;
+			if (!topic) return;
 			const host =
-				row.apns_env === "sandbox"
-					? "https://api.sandbox.push.apple.com"
-					: "https://api.push.apple.com";
+				row.apns_env === "sandbox" ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
 			const res = await fetch(`${host}/3/device/${row.apns_token}`, {
 				method: "POST",
 				headers: {
 					authorization: `bearer ${jwt}`,
-					"apns-topic": bundleId,
+					"apns-topic": topic,
 					"apns-push-type": "alert",
 					"apns-priority": "10",
 					"content-type": "application/json",
@@ -100,9 +104,7 @@ export async function sendApnsPushToUser(
 				sent += 1;
 			} else if (res.status === 410 || res.status === 400) {
 				// Stale or invalid device token: clean up so we don't keep retrying
-				await env.DB.prepare(
-					`UPDATE sessions SET apns_token = NULL WHERE session_id = ?`,
-				)
+				await env.DB.prepare(`UPDATE sessions SET apns_token = NULL WHERE session_id = ?`)
 					.bind(row.session_id)
 					.run()
 					.catch(() => undefined);

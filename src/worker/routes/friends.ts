@@ -62,20 +62,11 @@ friendRoutes.get("/", async (c) => {
 	const rows = await db
 		.select()
 		.from(friendships)
-		.where(
-			or(
-				eq(friendships.requesterId, auth.userId),
-				eq(friendships.addresseeId, auth.userId),
-			),
-		)
+		.where(or(eq(friendships.requesterId, auth.userId), eq(friendships.addresseeId, auth.userId)))
 		.all();
 
 	const peerIds = Array.from(
-		new Set(
-			rows.map((r) =>
-				r.requesterId === auth.userId ? r.addresseeId : r.requesterId,
-			),
-		),
+		new Set(rows.map((r) => (r.requesterId === auth.userId ? r.addresseeId : r.requesterId))),
 	);
 
 	const peerRows =
@@ -97,10 +88,10 @@ friendRoutes.get("/", async (c) => {
 	const friends = [];
 	const incoming = [];
 	const outgoing = [];
+	const blocked = [];
 
 	for (const r of rows) {
-		const peerId =
-			r.requesterId === auth.userId ? r.addresseeId : r.requesterId;
+		const peerId = r.requesterId === auth.userId ? r.addresseeId : r.requesterId;
 		const peer = peerMap.get(peerId);
 		if (!peer) continue;
 
@@ -118,6 +109,7 @@ friendRoutes.get("/", async (c) => {
 			},
 		};
 
+		if (r.status === "blocked" && r.requesterId === auth.userId) blocked.push(item);
 		if (r.status === "accepted") {
 			friends.push(item);
 		} else if (r.status === "pending") {
@@ -126,7 +118,7 @@ friendRoutes.get("/", async (c) => {
 		}
 	}
 
-	return c.json({ friends, incoming, outgoing });
+	return c.json({ friends, incoming, outgoing, blocked });
 });
 
 friendRoutes.post("/requests", zValidator("json", requestSchema), async (c) => {
@@ -135,16 +127,8 @@ friendRoutes.post("/requests", zValidator("json", requestSchema), async (c) => {
 	const db = c.get("db");
 
 	const target = body.target_user_id
-		? await db
-				.select()
-				.from(users)
-				.where(eq(users.userId, body.target_user_id))
-				.get()
-		: await db
-				.select()
-				.from(users)
-				.where(eq(users.handle, body.handle!))
-				.get();
+		? await db.select().from(users).where(eq(users.userId, body.target_user_id)).get()
+		: await db.select().from(users).where(eq(users.handle, body.handle!)).get();
 
 	if (!target) {
 		throw new HTTPException(404, { message: "Target user not found." });
@@ -154,11 +138,7 @@ friendRoutes.post("/requests", zValidator("json", requestSchema), async (c) => {
 	}
 
 	const pairKey = makePairKey(auth.userId, target.userId);
-	const existing = await db
-		.select()
-		.from(friendships)
-		.where(eq(friendships.pairKey, pairKey))
-		.get();
+	const existing = await db.select().from(friendships).where(eq(friendships.pairKey, pairKey)).get();
 
 	const now = Date.now();
 	if (existing) {
@@ -169,10 +149,7 @@ friendRoutes.post("/requests", zValidator("json", requestSchema), async (c) => {
 			throw new HTTPException(403, { message: "Cannot send friend request." });
 		}
 		// If the other side already sent us a pending request, auto-accept!
-		if (
-			existing.status === "pending" &&
-			existing.requesterId === target.userId
-		) {
+		if (existing.status === "pending" && existing.requesterId === target.userId) {
 			await db
 				.update(friendships)
 				.set({ status: "accepted", updatedAt: now })
@@ -207,9 +184,7 @@ friendRoutes.post("/requests", zValidator("json", requestSchema), async (c) => {
 		updatedAt: now,
 	});
 
-	const inbox = c.env.USER_INBOX.get(
-		c.env.USER_INBOX.idFromName(target.userId),
-	);
+	const inbox = c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(target.userId));
 	c.executionCtx.waitUntil(
 		Promise.allSettled([
 			inbox.pushEvent("friend.request", {
@@ -255,9 +230,7 @@ friendRoutes.post("/requests/:friendshipId/accept", async (c) => {
 		.set({ status: "accepted", updatedAt: now })
 		.where(eq(friendships.friendshipId, friendshipId));
 
-	const inbox = c.env.USER_INBOX.get(
-		c.env.USER_INBOX.idFromName(row.requesterId),
-	);
+	const inbox = c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(row.requesterId));
 	c.executionCtx.waitUntil(
 		inbox
 			.pushEvent("friend.accepted", {
@@ -299,12 +272,34 @@ friendRoutes.post("/requests/:friendshipId/reject", async (c) => {
 	return c.json({ friendship_id: friendshipId, status: "rejected" });
 });
 
+friendRoutes.post("/:userId/block", async (c) => {
+	const { userId } = getAuth(c);
+	const peer = c.req.param("userId");
+	const row = await c
+		.get("db")
+		.update(friendships)
+		.set({ status: "blocked", requesterId: userId, addresseeId: peer, updatedAt: Date.now() })
+		.where(and(eq(friendships.pairKey, makePairKey(userId, peer)), eq(friendships.status, "accepted")))
+		.returning()
+		.get();
+	if (!row) throw new HTTPException(404, { message: "好友不存在" });
+	c.executionCtx.waitUntil(
+		c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(peer)).pushEvent("friend.removed", {}),
+	);
+	return c.json({ blocked: true });
+});
+
 friendRoutes.delete("/:userId", async (c) => {
 	const auth = getAuth(c);
 	const peerId = c.req.param("userId");
 	const db = c.get("db");
 	const pairKey = makePairKey(auth.userId, peerId);
 
+	const row = await db.select().from(friendships).where(eq(friendships.pairKey, pairKey)).get();
+	if (row?.status === "blocked" && row.requesterId !== auth.userId) throw new HTTPException(403);
 	await db.delete(friendships).where(eq(friendships.pairKey, pairKey));
+	c.executionCtx.waitUntil(
+		c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(peerId)).pushEvent("friend.removed", {}),
+	);
 	return c.json({ removed: true });
 });

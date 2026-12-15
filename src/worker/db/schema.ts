@@ -54,6 +54,9 @@ export const friendships = sqliteTable("friendships", {
 export const conversations = sqliteTable("conversations", {
 	conversationId: text("conversation_id").primaryKey(),
 	type: text("type").notNull(), // dm_human | dm_agent | group
+	latestSeq: integer("latest_seq").notNull().default(0),
+	lastPreview: text("last_preview"),
+	lastSenderId: text("last_sender_id"),
 	dmKey: text("dm_key").unique(),
 	title: text("title"),
 	avatarUrl: text("avatar_url"),
@@ -131,6 +134,7 @@ export const agentGrants = sqliteTable("agent_grants", {
 	}),
 	status: text("status").notNull(),
 	allowGroupInvite: integer("allow_group_invite").notNull().default(0),
+	allowDm: integer("allow_dm").notNull().default(1),
 	harnessProfile: text("harness_profile").notNull().default("guest_readonly"),
 	quotaLimitJson: text("quota_limit_json").notNull().default("{}"),
 	requestNote: text("request_note"),
@@ -150,6 +154,8 @@ export const agentTasks = sqliteTable("agent_tasks", {
 	callerUserId: text("caller_user_id")
 		.notNull()
 		.references(() => users.userId),
+	inputTarget: text("input_target"),
+	inputPrompt: text("input_prompt"),
 	externalTaskId: text("external_task_id"),
 	status: text("status").notNull(),
 	title: text("title"),
@@ -181,5 +187,15 @@ export const usageLedger = sqliteTable("usage_ledger", {
 	outputTokens: integer("output_tokens").notNull().default(0),
 	durationMs: integer("duration_ms").notNull().default(0),
 	status: text("status").notNull(),
+	createdAt: integer("created_at").notNull(),
+});
+
+export const taskSteps = sqliteTable("task_steps", {
+	stepId: integer("step_id").primaryKey({ autoIncrement: true }),
+	taskId: text("task_id")
+		.notNull()
+		.references(() => agentTasks.taskId, { onDelete: "cascade" }),
+	status: text("status").notNull(),
+	detail: text("detail").notNull(),
 	createdAt: integer("created_at").notNull(),
 });

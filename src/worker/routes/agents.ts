@@ -16,7 +16,7 @@ import {
 import type { AppEnv } from "../env";
 import { discoverA2AAgentCard } from "../lib/a2a";
 import { getAuth, requireUser } from "../lib/auth";
-import { prefixedId } from "../lib/crypto";
+import { prefixedId, sealAuth } from "../lib/crypto";
 import { validateA2AEndpointUrl } from "../lib/ssrf";
 
 export const agentRoutes = new Hono<AppEnv>();
@@ -42,16 +42,21 @@ const createAgentSchema = z.object({
 		})
 		.optional(),
 	access_mode: z
-		.enum(["private", "friends_auto", "approval_required"])
+		.enum(["private", "friends_auto", "approval_required", "share_link_auto"])
 		.default("private"),
 	default_quota: z
 		.object({
+			total_requests: z.number().int().min(1).max(100000000).nullable().optional(),
+			requests_per_minute: z.number().int().min(1).max(6000).nullable().optional(),
+			monthly_requests: z.number().int().min(1).max(10000000).nullable().optional(),
 			daily_requests: z.number().int().min(1).max(10000).default(20),
 			max_concurrent: z.number().int().min(1).max(10).default(1),
 		})
 		.optional(),
 	global_quota: z
 		.object({
+			total_tokens: z.number().int().min(1).max(1000000000000).nullable().optional(),
+			monthly_requests: z.number().int().min(1).max(10000000).nullable().optional(),
 			daily_requests: z.number().int().min(1).max(100000).default(200),
 			max_concurrent: z.number().int().min(1).max(50).default(3),
 		})
@@ -69,11 +74,11 @@ const createAgentSchema = z.object({
 });
 
 const patchAgentSchema = z.object({
+	default_quota: createAgentSchema.shape.default_quota,
+	global_quota: createAgentSchema.shape.global_quota,
 	name: z.string().trim().min(1).max(80).optional(),
 	description: z.string().trim().max(500).nullable().optional(),
-	access_mode: z
-		.enum(["private", "friends_auto", "approval_required"])
-		.optional(),
+	access_mode: z.enum(["private", "friends_auto", "approval_required", "share_link_auto"]).optional(),
 	status: z.enum(["active", "paused"]).optional(),
 });
 
@@ -98,9 +103,7 @@ agentRoutes.get("/", async (c) => {
 
 	const withPresence = await Promise.all(
 		visibleRows.map(async (a) => {
-			const gw = c.env.AGENT_GATEWAY.get(
-				c.env.AGENT_GATEWAY.idFromName(a.agentId),
-			);
+			const gw = c.env.AGENT_GATEWAY.get(c.env.AGENT_GATEWAY.idFromName(a.agentId));
 			const presence = await gw.getPresence().catch(() => ({
 				online: false,
 				harness_connections: 0,
@@ -118,6 +121,8 @@ agentRoutes.get("/", async (c) => {
 				a2a_endpoint_url: a.a2aEndpointUrl,
 				agent_card: JSON.parse(a.agentCardJson || "{}"),
 				access_mode: a.accessMode,
+				default_quota: JSON.parse(a.defaultQuotaJson),
+				global_quota: JSON.parse(a.globalQuotaJson),
 				status: a.status,
 				online: a.transportType === "a2a" ? a.status === "active" : presence.online,
 				active_tasks: presence.active_tasks,
@@ -158,11 +163,7 @@ agentRoutes.post("/", zValidator("json", createAgentSchema), async (c) => {
 			});
 		}
 		try {
-			discoveredCard = await discoverA2AAgentCard(
-				body.a2a_endpoint_url,
-				body.a2a_auth,
-				{ allowLocal },
-			);
+			discoveredCard = await discoverA2AAgentCard(body.a2a_endpoint_url, body.a2a_auth, { allowLocal });
 		} catch {
 			// Allow creating even if /.well-known is temporarily unavailable; keep user-provided metadata
 			discoveredCard.url = body.a2a_endpoint_url;
@@ -181,25 +182,18 @@ agentRoutes.post("/", zValidator("json", createAgentSchema), async (c) => {
 			avatarUrl: body.avatar_url ?? null,
 			transportType: body.transport_type,
 			a2aEndpointUrl: body.a2a_endpoint_url ?? null,
-			a2aAuthEncrypted: body.a2a_auth ? JSON.stringify(body.a2a_auth) : null,
+			a2aAuthEncrypted: body.a2a_auth ? await sealAuth(c.env.SESSION_SECRET, body.a2a_auth) : null,
 			agentCardJson: JSON.stringify(discoveredCard),
 			accessMode: body.access_mode,
-			defaultQuotaJson: JSON.stringify(
-				body.default_quota ?? { daily_requests: 20, max_concurrent: 1 },
-			),
-			globalQuotaJson: JSON.stringify(
-				body.global_quota ?? { daily_requests: 200, max_concurrent: 3 },
-			),
+			defaultQuotaJson: JSON.stringify(body.default_quota ?? { daily_requests: 20, max_concurrent: 1 }),
+			globalQuotaJson: JSON.stringify(body.global_quota ?? { daily_requests: 200, max_concurrent: 3 }),
 			status: body.status ?? "active",
 			createdAt: now,
 			updatedAt: now,
 		});
 	} catch (err) {
 		if (String(err).includes("UNIQUE")) {
-			return c.json(
-				{ error: "slug_taken", message: "That agent slug is already taken." },
-				409,
-			);
+			return c.json({ error: "slug_taken", message: "That agent slug is already taken." }, 409);
 		}
 		throw err;
 	}
@@ -242,11 +236,18 @@ agentRoutes.patch("/:agentId", zValidator("json", patchAgentSchema), async (c) =
 			...(body.name !== undefined ? { name: body.name } : {}),
 			...(body.description !== undefined ? { description: body.description } : {}),
 			...(body.access_mode !== undefined ? { accessMode: body.access_mode } : {}),
+			...(body.default_quota ? { defaultQuotaJson: JSON.stringify(body.default_quota) } : {}),
+			...(body.global_quota ? { globalQuotaJson: JSON.stringify(body.global_quota) } : {}),
 			...(body.status !== undefined ? { status: body.status } : {}),
 			updatedAt: Date.now(),
 		})
 		.where(eq(agents.agentId, agentId));
 
+	if (body.status === "paused") {
+		await c.env.AGENT_GATEWAY.get(c.env.AGENT_GATEWAY.idFromName(agentId)).disconnectHarness();
+	}
+	const inbox = c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(auth.userId));
+	c.executionCtx.waitUntil(inbox.pushEvent("agent.presence.changed", { agent_id: agentId }));
 	return c.json({ ok: true, agent_id: agentId });
 });
 
@@ -266,8 +267,7 @@ agentRoutes.delete("/:agentId", async (c) => {
 	}
 	if (existing.transportType === "local_harness") {
 		throw new HTTPException(400, {
-			message:
-				"Local harnesses are managed via enable/disable toggle rather than deletion.",
+			message: "Local harnesses are managed via enable/disable toggle rather than deletion.",
 		});
 	}
 
@@ -278,10 +278,7 @@ agentRoutes.delete("/:agentId", async (c) => {
 	await db
 		.delete(conversationMembers)
 		.where(
-			and(
-				eq(conversationMembers.principalId, agentId),
-				eq(conversationMembers.principalType, "agent"),
-			),
+			and(eq(conversationMembers.principalId, agentId), eq(conversationMembers.principalType, "agent")),
 		);
 	await db.delete(agents).where(eq(agents.agentId, agentId));
 
@@ -302,6 +299,9 @@ agentRoutes.get("/:agentId/harness/ws", async (c) => {
 	if (!agent) {
 		throw new HTTPException(404, { message: "Agent not found or not owned by you." });
 	}
+	if (agent.hostDeviceId !== auth.deviceId || agent.status !== "active") {
+		throw new HTTPException(403, { message: "仅启用此 Agent 的宿主设备可连接" });
+	}
 	if (agent.transportType !== "local_harness") {
 		throw new HTTPException(400, {
 			message: "Only local_harness agents accept reverse tunnel connections.",
@@ -313,6 +313,7 @@ agentRoutes.get("/:agentId/harness/ws", async (c) => {
 
 	const gw = c.env.AGENT_GATEWAY.get(c.env.AGENT_GATEWAY.idFromName(agentId));
 	const headers = new Headers(c.req.raw.headers);
+	headers.set("x-stratchat-session-id", auth.sessionId);
 	headers.set("x-stratchat-agent-id", agentId);
 	headers.set("x-stratchat-owner-user-id", auth.userId);
 	headers.set("x-stratchat-device-id", auth.deviceId);

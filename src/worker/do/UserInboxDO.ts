@@ -1,9 +1,4 @@
-import {
-	type Connection,
-	type ConnectionContext,
-	Server,
-	type WSMessage,
-} from "partyserver";
+import { type Connection, type ConnectionContext, Server, type WSMessage } from "partyserver";
 import type { WsEnvelope } from "../../shared/protocol";
 import type { Env } from "../env";
 
@@ -11,6 +6,7 @@ interface InboxConnState {
 	userId: string;
 	sessionId: string;
 	deviceId: string;
+	foreground?: boolean;
 }
 
 export class UserInboxDO extends Server<Env> {
@@ -20,9 +16,7 @@ export class UserInboxDO extends Server<Env> {
 
 	private ensureSchema(): void {
 		if (this.schemaReady) return;
-		this.ctx.setWebSocketAutoResponse(
-			new WebSocketRequestResponsePair("ping", "pong"),
-		);
+		this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
 
 		this.ctx.storage.sql.exec(`
 			CREATE TABLE IF NOT EXISTS recent_events (
@@ -39,10 +33,7 @@ export class UserInboxDO extends Server<Env> {
 		this.ensureSchema();
 	}
 
-	async onConnect(
-		connection: Connection<InboxConnState>,
-		ctx: ConnectionContext,
-	): Promise<void> {
+	async onConnect(connection: Connection<InboxConnState>, ctx: ConnectionContext): Promise<void> {
 		const userId = ctx.request.headers.get("x-stratchat-user-id");
 		const sessionId = ctx.request.headers.get("x-stratchat-session-id");
 		const deviceId = ctx.request.headers.get("x-stratchat-device-id") ?? "";
@@ -62,13 +53,21 @@ export class UserInboxDO extends Server<Env> {
 		connection.send(JSON.stringify(ack));
 	}
 
-	async onMessage(
-		connection: Connection<InboxConnState>,
-		raw: WSMessage,
-	): Promise<void> {
+	async onMessage(connection: Connection<InboxConnState>, raw: WSMessage): Promise<void> {
 		if (raw === "ping") {
 			connection.send("pong");
+		} else if (connection.state && (raw === "foreground" || raw === "background")) {
+			connection.setState({ ...connection.state, foreground: raw === "foreground" });
 		}
+	}
+
+	async foregroundSessions(): Promise<string[]> {
+		const sessions: string[] = [];
+		for (const conn of this.getConnections<InboxConnState>()) {
+			if (conn.readyState === WebSocket.OPEN && conn.state?.foreground)
+				sessions.push(conn.state.sessionId);
+		}
+		return sessions;
 	}
 
 	async pushEvent(event: string, payload: unknown): Promise<void> {
@@ -99,6 +98,7 @@ export class UserInboxDO extends Server<Env> {
 	async disconnectSession(sessionId: string): Promise<void> {
 		for (const conn of this.getConnections<InboxConnState>()) {
 			if (conn.state?.sessionId === sessionId) {
+				conn.send(JSON.stringify({ v: 1, event: "session.revoked", ts: Date.now(), payload: {} }));
 				conn.close(4401, "Session revoked");
 			}
 		}
