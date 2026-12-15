@@ -1,0 +1,114 @@
+import { importPKCS8, SignJWT } from "jose";
+import type { Env } from "../env";
+
+export interface ApnsPushPayload {
+	title: string;
+	body: string;
+	category?: string;
+	threadId?: string;
+	data?: Record<string, string>;
+}
+
+let cachedJwt: { token: string; expiresAt: number } | null = null;
+
+async function getApnsJwt(env: Env): Promise<string | null> {
+	const pem = env.APNS_KEY_PEM?.trim();
+	const keyId = env.APNS_KEY_ID?.trim();
+	const teamId = env.APNS_TEAM_ID?.trim();
+	if (!pem || !keyId || !teamId) return null;
+
+	const now = Date.now();
+	if (cachedJwt && cachedJwt.expiresAt > now + 60_000) {
+		return cachedJwt.token;
+	}
+
+	const normalizedPem = pem.replace(/\\n/g, "\n");
+	const privateKey = await importPKCS8(normalizedPem, "ES256");
+	const iat = Math.floor(now / 1000);
+	const token = await new SignJWT({})
+		.setProtectedHeader({ alg: "ES256", kid: keyId })
+		.setIssuer(teamId)
+		.setIssuedAt(iat)
+		.sign(privateKey);
+
+	// APNs provider tokens are valid up to 60 min; cache for 45 min
+	cachedJwt = { token, expiresAt: now + 45 * 60 * 1000 };
+	return token;
+}
+
+/**
+ * Sends APNs push notifications to all active iOS/macOS sessions for `userId`
+ * that have registered an `apns_token`. Silently no-ops when APNs secrets are unset.
+ */
+export async function sendApnsPushToUser(
+	env: Env,
+	userId: string,
+	payload: ApnsPushPayload,
+): Promise<{ sent: number; skipped: boolean }> {
+	const bundleId = env.APNS_BUNDLE_ID?.trim();
+	const jwt = await getApnsJwt(env).catch(() => null);
+	if (!jwt || !bundleId) {
+		return { sent: 0, skipped: true };
+	}
+
+	const { results } = await env.DB.prepare(
+		`SELECT session_id, apns_token, apns_env
+		 FROM sessions
+		 WHERE user_id = ? AND revoked_at IS NULL AND apns_token IS NOT NULL`,
+	)
+		.bind(userId)
+		.all<{
+			session_id: string;
+			apns_token: string;
+			apns_env: string | null;
+		}>();
+
+	if (results.length === 0) {
+		return { sent: 0, skipped: false };
+	}
+
+	const body = JSON.stringify({
+		aps: {
+			alert: { title: payload.title, body: payload.body },
+			sound: "default",
+			...(payload.category ? { category: payload.category } : {}),
+			...(payload.threadId ? { "thread-id": payload.threadId } : {}),
+		},
+		...(payload.data ?? {}),
+	});
+
+	let sent = 0;
+	await Promise.allSettled(
+		results.map(async (row) => {
+			const host =
+				row.apns_env === "sandbox"
+					? "https://api.sandbox.push.apple.com"
+					: "https://api.push.apple.com";
+			const res = await fetch(`${host}/3/device/${row.apns_token}`, {
+				method: "POST",
+				headers: {
+					authorization: `bearer ${jwt}`,
+					"apns-topic": bundleId,
+					"apns-push-type": "alert",
+					"apns-priority": "10",
+					"content-type": "application/json",
+				},
+				body,
+			});
+
+			if (res.ok) {
+				sent += 1;
+			} else if (res.status === 410 || res.status === 400) {
+				// Stale or invalid device token: clean up so we don't keep retrying
+				await env.DB.prepare(
+					`UPDATE sessions SET apns_token = NULL WHERE session_id = ?`,
+				)
+					.bind(row.session_id)
+					.run()
+					.catch(() => undefined);
+			}
+		}),
+	);
+
+	return { sent, skipped: false };
+}
