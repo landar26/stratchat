@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Avatar, Badge, Icon, Inbox, Menu, Sheet, TaskIcon, chatTime } from "./WorkspaceUI";
+import { useLayoutEffect, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { apiFetch, loadSession, saveSession } from "./api";
 import Markdown from "react-markdown";
 import "./workspace.css";
@@ -39,6 +40,7 @@ interface Conversation {
 	updated_at: number;
 	latest_seq: number;
 	last_read_seq: number;
+	last_sender_id?: string;
 	last_preview: string | null;
 	unread_count: number;
 	conversation_id: string;
@@ -126,6 +128,7 @@ function parseWebAgentLink(): { slug: string; token: string } | null {
 }
 
 type TaskInfo = {
+	created_at: number;
 	task_id: string;
 	agent_name: string;
 	title: string;
@@ -166,6 +169,50 @@ const chatTitle = (c: Conversation, id: string) => {
 	const peer = c.members.find((m) => m.principal_id !== id);
 	return c.title || peer?.display_name || peer?.handle || "会话";
 };
+const grantLabels: Record<string, string> = {
+	active: "已授权",
+	revoked: "已撤销",
+	rejected: "已拒绝",
+	expired: "已过期",
+	paused: "已暂停",
+};
+function TaskList({ tasks, open }: { tasks: TaskInfo[]; open: (id: string) => void }) {
+	const [filter, setFilter] = useState("全部");
+	const rows = tasks.filter(
+		(t) =>
+			filter === "全部" ||
+			(filter === "待处理"
+				? t.status === "input-required"
+				: ["working", "queued", "submitted", "input-required"].includes(t.status)),
+	);
+	return (
+		<>
+			<div className="segments">
+				{["全部", "进行中", "待处理"].map((item) => (
+					<button key={item} aria-pressed={filter === item} onClick={() => setFilter(item)}>
+						{item}
+					</button>
+				))}
+			</div>
+			<div className="list">
+				{!rows.length && <p className="empty">暂无任务</p>}
+				{rows.map((t) => (
+					<button className="row" key={t.task_id} onClick={() => open(t.task_id)}>
+						<TaskIcon status={t.status} />
+						<span className="identity">
+							<strong>{t.title || t.agent_name}</strong>
+							<small>
+								{t.agent_name} · {taskLabels[t.status] || t.status}
+							</small>
+						</span>
+						{t.created_at && <time>{chatTime(t.created_at)}</time>}
+						<Icon name="next" size={15} />
+					</button>
+				))}
+			</div>
+		</>
+	);
+}
 function Permissions({
 	agent,
 	close,
@@ -182,9 +229,25 @@ function Permissions({
 		{ key: "global_quota", title: "全部用户总额度", quota: agent.global_quota, global: true },
 	];
 	return (
-		<div className="scrim">
+		<Sheet
+			title="使用权限与额度"
+			wide
+			close={close}
+			busy={saving}
+			footer={
+				<>
+					<button disabled={saving} onClick={close}>
+						取消
+					</button>
+					<button className="primary" form="permissions" disabled={saving}>
+						{saving ? "保存中…" : "保存"}
+					</button>
+				</>
+			}
+		>
 			<form
-				className="modal permissions"
+				id="permissions"
+				className="permissions"
 				onSubmit={(e) => {
 					e.preventDefault();
 					const data = new FormData(e.currentTarget);
@@ -203,60 +266,168 @@ function Permissions({
 						.finally(() => setSaving(false));
 				}}
 			>
-				<h3>使用权限与额度</h3>
-				<p>{agent.name}</p>
-				<select name="mode" defaultValue={agent.access_mode} aria-label="使用权限">
-					<option value="private">仅自己</option>
-					<option value="friends_auto">好友可用</option>
-					<option value="approval_required">逐人审批</option>
-					<option value="share_link_auto">凭有效链接可用</option>
-				</select>
-				<p className="hint">默认额度适用于新申请。选填项留空表示不限制。</p>
-				{sets.map(({ key, title, quota, global }) => {
-					function field(name: keyof Quota, label: string, max: number, initial?: number) {
-						return (
-							<label>
-								{label}
-								<input
-									name={key + "." + name}
-									required={initial != null}
-									type="number"
-									min="1"
-									max={max}
-									step="1"
-									placeholder="不限"
-									defaultValue={quota?.[name] ?? initial}
-								/>
-							</label>
-						);
-					}
-					return (
-						<fieldset key={key}>
-							<legend>{title}</legend>
-							{field("daily_requests", "每日上限", global ? 100000 : 10000, global ? 200 : 20)}
-							{field("monthly_requests", "每月上限", 10000000)}
-							{field("max_concurrent", "最大并发", global ? 50 : 10, global ? 3 : 1)}
-							{global ? (
-								field("total_tokens", "累计 Token 上限", 1e12)
-							) : (
-								<>
-									{field("total_requests", "累计调用上限", 1e8)}
-									{field("requests_per_minute", "每分钟上限", 6000)}
-								</>
-							)}
-						</fieldset>
-					);
-				})}
-				{error && <p role="alert">{error}</p>}
-				<div className="actions">
-					<button type="button" disabled={saving} onClick={close}>
-						取消
-					</button>
-					<button disabled={saving} style={styles.primaryBtn}>
-						保存
-					</button>
+				<div className="inline">
+					<Avatar kind="agent" name={agent.name} size={36} />
+					<strong>{agent.name}</strong>
+					<select name="mode" defaultValue={agent.access_mode} aria-label="使用权限">
+						<option value="private">仅自己</option>
+						<option value="friends_auto">好友可用</option>
+						<option value="approval_required">逐人审批</option>
+						<option value="share_link_auto">凭有效链接可用</option>
+					</select>
 				</div>
+				<p className="hint">默认额度适用于新申请。选填项留空表示不限制。</p>
+				<div className="quotaGrid">
+					{sets.map(({ key, title, quota, global }) => {
+						function field(name: keyof Quota, label: string, max: number, initial?: number) {
+							return (
+								<label>
+									{label}
+									<input
+										name={key + "." + name}
+										required={initial != null}
+										type="number"
+										min="1"
+										max={max}
+										step="1"
+										placeholder="不限"
+										defaultValue={quota?.[name] ?? initial}
+									/>
+								</label>
+							);
+						}
+						return (
+							<fieldset key={key}>
+								<legend>{title}</legend>
+								{field("daily_requests", "每日上限", global ? 100000 : 10000, global ? 200 : 20)}
+								{field("monthly_requests", "每月上限", 10000000)}
+								{field("max_concurrent", "最大并发", global ? 50 : 10, global ? 3 : 1)}
+								{global ? (
+									field("total_tokens", "累计 Token 上限", 1e12)
+								) : (
+									<>
+										{field("total_requests", "累计调用上限", 1e8)}
+										{field("requests_per_minute", "每分钟上限", 6000)}
+									</>
+								)}
+							</fieldset>
+						);
+					})}
+				</div>
+				{error && <p role="alert">{error}</p>}
 			</form>
+		</Sheet>
+	);
+}
+function ChatMessage({
+	m,
+	activeConv,
+	userId,
+	tasks,
+	run,
+	openTask,
+	download,
+	setReply,
+}: {
+	m: Message;
+	activeConv: Conversation;
+	userId: string;
+	tasks: TaskInfo[];
+	run: (action: () => Promise<unknown>) => void;
+	openTask: (id: string) => Promise<void>;
+	download: (key: string, name: string) => Promise<void>;
+	setReply: (m: Message) => void;
+}) {
+	const mine = m.sender_id === userId;
+	const sender = activeConv.members.find((p) => p.principal_id === m.sender_id);
+	const label = sender?.display_name || sender?.handle || (m.sender_type === "agent" ? "Agent" : "成员");
+	const meta = metaOf(m);
+	const card = m.type === "task_card";
+	const status = String(meta.status);
+	const currentTask = card ? tasks.find((t) => t.task_id === meta.task_id) : null;
+	const groupLabel = !mine && activeConv.type === "group";
+	return (
+		<div className={"message" + (mine ? " mine" : "")}>
+			{!mine && <Avatar name={label} kind={m.sender_type} size={34} />}
+			<div className="messageBody">
+				{groupLabel && (
+					<div className="sender">
+						<strong>{label}</strong>
+						{m.sender_type === "agent" && <span className="tag">Agent</span>}
+						<time>{chatTime(m.created_at)}</time>
+					</div>
+				)}
+				{typeof meta.quote === "string" && <div className="quote">{meta.quote}</div>}
+				{card ? (
+					<article className="card">
+						<div className="cardTitle">
+							<TaskIcon status={status} />
+							<strong>{taskLabels[status] || "任务"}</strong>
+						</div>
+						{currentTask?.title && currentTask.title !== m.content && <strong>{currentTask.title}</strong>}
+						<p>{m.content}</p>
+						{(currentTask || meta.caller_user_id === userId || meta.owner_user_id === userId) && (
+							<button className="card-action" onClick={() => run(() => openTask(String(meta.task_id)))}>
+								{status === "completed" ? "查看完整结果" : "查看任务详情"}
+								<Icon name="next" size={15} />
+							</button>
+						)}
+					</article>
+				) : m.type === "agent_card" ? (
+					<article className="card">
+						<div className="cardTitle">
+							<Avatar kind="agent" name="Agent" size={36} />
+							<strong>{String(meta.name || m.content)}</strong>
+							<span className="tag">Agent</span>
+						</div>
+						{typeof meta.description === "string" && <p>{meta.description}</p>}
+						<button
+							className="card-action"
+							onClick={() =>
+								run(async () => {
+									if (typeof meta.share_url === "string") {
+										const url = new URL(meta.share_url, location.origin);
+										if (url.origin === location.origin && url.pathname.startsWith("/a/")) {
+											location.assign("/web" + url.pathname + url.search);
+											return;
+										}
+									}
+									if (typeof meta.slug === "string")
+										location.assign("/web/a/" + encodeURIComponent(meta.slug));
+									else throw new Error("该名片暂时无法打开");
+								})
+							}
+						>
+							查看 Agent 名片
+							<Icon name="next" size={15} />
+						</button>
+					</article>
+				) : m.type === "media" && typeof meta.key === "string" ? (
+					<button
+						className="file"
+						onClick={() => run(() => download(String(meta.key), String(meta.name || m.content)))}
+					>
+						<Icon name="file" />
+						{m.content}
+						{typeof meta.size === "number" && <small>{Math.ceil(meta.size / 1024)} KB</small>}
+					</button>
+				) : (
+					<div className="bubble">
+						{m.type === "markdown" || m.sender_type === "agent" ? <Report text={m.content} /> : m.content}
+					</div>
+				)}
+				{!groupLabel && <time>{chatTime(m.created_at)}</time>}
+			</div>
+			<button
+				className="icon reply"
+				title="引用回复"
+				aria-label="引用回复"
+				onClick={() => {
+					setReply(m);
+				}}
+			>
+				<Icon name="reply" size={16} />
+			</button>
 		</div>
 	);
 }
@@ -274,13 +445,24 @@ export function App() {
 	const [displayNameInput, setDisplayNameInput] = useState("");
 
 	// Main workspace state
-	const [tab, setTab] = useState<"chats" | "friends" | "agents" | "tasks">(
+	const [tab, setTab] = useState<"chats" | "friends" | "agents" | "tasks" | "settings">(
 		friendInvite ? "friends" : "chats",
 	);
 	const [conversations, setConversations] = useState<Conversation[]>([]);
 	const [activeConvId, setActiveConvId] = useState<string | null>(null);
 	const [messages, setMessages] = useState<Message[]>([]);
-	const [draft, setDraft] = useState("");
+	const [drafts, setDrafts] = useState<Record<string, string>>({});
+	const draft = activeConvId ? drafts[activeConvId] || "" : "";
+	const setDraft = (value: string) => {
+		if (activeConvId) setDrafts((prev) => ({ ...prev, [activeConvId]: value }));
+	};
+	const [reply, setReply] = useState<Message | null>(null);
+	const composer = useRef<HTMLTextAreaElement>(null);
+	const [profile, setProfile] = useState<PublicAgentPreview | null>(null);
+	const [conversationTasks, setConversationTasks] = useState(false);
+	const [found, setFound] = useState<User[] | null>(null);
+	const [outgoing, setOutgoing] = useState<FriendItem[]>([]);
+	const [copied, setCopied] = useState(false);
 	const [uploading, setUploading] = useState(false);
 	const picker = useRef<HTMLInputElement>(null);
 
@@ -292,22 +474,30 @@ export function App() {
 	const [agents, setAgents] = useState<AgentItem[]>([]);
 	const [incomingGrants, setIncomingGrants] = useState<GrantItem[]>([]);
 	const [myGrants, setMyGrants] = useState<GrantItem[]>([]);
-	const [newAgentSlug, setNewAgentSlug] = useState("");
-	const [newAgentName, setNewAgentName] = useState("");
-	const [newAgentUrl, setNewAgentUrl] = useState("");
+	const [adding, setAdding] = useState(false);
 	const [lastShareUrl, setLastShareUrl] = useState<string | null>(null);
 
 	// Public /web/a/:slug preview
 	const sharedTarget = useMemo(() => parseWebAgentLink(), []);
 	const [publicAgent, setPublicAgent] = useState<PublicAgentPreview | null>(null);
 	const [search, setSearch] = useState("");
-	const [group, setGroup] = useState(false);
+	const [group, setGroup] = useState<"create" | "invite" | null>(null);
 	const [tasks, setTasks] = useState<TaskInfo[]>([]);
 	const [task, setTask] = useState<TaskInfo | null>(null);
 	const [input, setInput] = useState("");
 	const end = useRef<HTMLDivElement>(null);
 	const active = useRef(activeConvId);
-	active.current = activeConvId;
+	const visibleId = tab === "chats" && !publicAgent ? activeConvId : null;
+	active.current = visibleId;
+	useLayoutEffect(() => {
+		const field = composer.current;
+		if (!field) return;
+		field.style.height = "auto";
+		field.style.height = field.scrollHeight + "px";
+	}, [draft, visibleId]);
+	useEffect(() => {
+		setError(null);
+	}, [group, adding, task?.task_id, conversationTasks, editing, tab, lastShareUrl]);
 	const report = (e: unknown) => setError(e instanceof Error ? e.message : String(e));
 	const run = (action: () => Promise<unknown>) => {
 		setError(null);
@@ -322,7 +512,7 @@ export function App() {
 	const refreshWorkspace = useCallback(async () => {
 		const [cRes, fRes, aRes, gIn, gMine, tRes] = await Promise.all([
 			apiFetch<{ conversations: Conversation[] }>("/api/v1/conversations"),
-			apiFetch<{ friends: FriendItem[]; incoming: FriendItem[] }>("/api/v1/friends"),
+			apiFetch<{ friends: FriendItem[]; incoming: FriendItem[]; outgoing: FriendItem[] }>("/api/v1/friends"),
 			apiFetch<{ agents: AgentItem[] }>("/api/v1/agents"),
 			apiFetch<{ grants: GrantItem[] }>("/api/v1/grants/incoming"),
 			apiFetch<{ grants: GrantItem[] }>("/api/v1/grants/mine"),
@@ -331,6 +521,7 @@ export function App() {
 		setTasks(tRes.tasks);
 		setConversations(cRes.conversations);
 		setFriends(fRes.friends);
+		setOutgoing(fRes.outgoing);
 		setIncomingFriends(fRes.incoming);
 		setAgents(aRes.agents);
 		setIncomingGrants(gIn.grants);
@@ -379,18 +570,19 @@ export function App() {
 			since = items.at(-1)?.seq ?? 0;
 			if (!page.messages.length || since >= page.latest_seq) break;
 		}
-		setMessages((current) => [
-			...items,
-			...current.filter((m) => m.conversation_id === id && m.seq > since),
-		]);
-		if (since && !document.hidden)
+		setMessages((current) => [...items, ...current.filter((m) => m.conversation_id === id && m.seq > since)]);
+		if (since && !document.hidden) {
 			await apiFetch(`/api/v1/conversations/${id}/read`, { body: { last_read_seq: since } });
+			setConversations((prev) =>
+				prev.map((c) => (c.conversation_id === id && c.latest_seq <= since ? { ...c, unread_count: 0 } : c)),
+			);
+		}
 	}, []);
 	useEffect(() => {
 		setMessages([]);
-		setDraft("");
-		if (activeConvId && user) void history(activeConvId).catch(report);
-	}, [activeConvId, user, history]);
+		if (visibleId && user) void history(visibleId).catch(report);
+	}, [visibleId, user, history]);
+	useEffect(() => setReply(null), [activeConvId]);
 	useEffect(() => {
 		end.current?.scrollIntoView({ block: "end" });
 	}, [messages.length, activeConvId]);
@@ -429,9 +621,7 @@ export function App() {
 						const msg = payload as Message;
 						if (msg.conversation_id === active.current) {
 							setMessages((prev) =>
-								[...prev.filter((m) => m.message_id !== msg.message_id), msg].sort(
-									(a, b) => a.seq - b.seq,
-								),
+								[...prev.filter((m) => m.message_id !== msg.message_id), msg].sort((a, b) => a.seq - b.seq),
 							);
 							if (!document.hidden && event === "message.created")
 								void apiFetch(`/api/v1/conversations/${msg.conversation_id}/read`, {
@@ -612,9 +802,21 @@ export function App() {
 		const content = draft.trim();
 		setDraft("");
 		try {
-			await sendMessage(content);
+			setReply(null);
+			await sendMessage(
+				content,
+				reply
+					? {
+							metadata_json: JSON.stringify({
+								reply_to: reply.message_id,
+								quote: Array.from(reply.content).slice(0, 100).join(""),
+							}),
+						}
+					: {},
+			);
 		} catch (err) {
-			if (active.current === activeConvId) setDraft((prev) => prev || content);
+			setDrafts((prev) => ({ ...prev, [activeConvId]: prev[activeConvId] || content }));
+			if (active.current === activeConvId) setReply((prev) => prev ?? reply);
 			report(err);
 		}
 	}
@@ -650,9 +852,9 @@ export function App() {
 
 	if (!user) {
 		return (
-			<main style={styles.authWrap}>
+			<main className="authWrap">
 				{publicAgent && (
-					<div style={styles.previewBanner}>
+					<div className="previewBanner">
 						<div style={{ fontSize: 12, color: "#047857", fontWeight: 600 }}>
 							{publicAgent.online ? "在线" : "离线"} ·{" "}
 							{publicAgent.transport_type === "local_harness" ? "本机 Harness" : "A2A Agent"}
@@ -663,14 +865,14 @@ export function App() {
 						</p>
 					</div>
 				)}
-				<div style={styles.authCard}>
+				<div className="authCard">
 					<img src="/favicon-192.png" alt="" width="52" />
 					<h1 style={{ margin: "0 0 6px" }}>StratChat</h1>
 					<p style={{ margin: "0 0 20px", color: "#64748b", fontSize: 14 }}>
 						真人好友 · 分享个人 Agent · 连接任意 A2A Agent
 					</p>
 					<input
-						style={styles.input}
+						className="field"
 						placeholder="输入邮箱地址"
 						value={email}
 						onChange={(e) => setEmail(e.target.value)}
@@ -678,7 +880,7 @@ export function App() {
 					{otpSent ? (
 						<>
 							<input
-								style={styles.input}
+								className="field"
 								placeholder="6 位邮箱验证码"
 								value={code}
 								onChange={(e) => setCode(e.target.value)}
@@ -688,12 +890,12 @@ export function App() {
 									开发模式验证码：<strong>{devCode}</strong>
 								</div>
 							)}
-							<button style={styles.primaryBtn} onClick={handleVerifyOtp}>
+							<button className="primary" onClick={handleVerifyOtp}>
 								登录
 							</button>
 						</>
 					) : (
-						<button style={styles.primaryBtn} onClick={handleSendOtp}>
+						<button className="primary" onClick={handleSendOtp}>
 							发送 6 位验证码
 						</button>
 					)}
@@ -705,22 +907,22 @@ export function App() {
 
 	if (!user.handle) {
 		return (
-			<main style={styles.authWrap}>
-				<div style={styles.authCard}>
+			<main className="authWrap">
+				<div className="authCard">
 					<h2>设置用户名 / ID</h2>
 					<input
-						style={styles.input}
+						className="field"
 						placeholder="用户名 / ID（如 ryan）"
 						value={handleInput}
 						onChange={(e) => setHandleInput(e.target.value)}
 					/>
 					<input
-						style={styles.input}
+						className="field"
 						placeholder="显示昵称"
 						value={displayNameInput}
 						onChange={(e) => setDisplayNameInput(e.target.value)}
 					/>
-					<button style={styles.primaryBtn} onClick={handleSaveProfile}>
+					<button className="primary" onClick={handleSaveProfile}>
 						完成进入
 					</button>
 					{error && <p style={{ color: "#dc2626", fontSize: 13 }}>{error}</p>}
@@ -729,121 +931,243 @@ export function App() {
 		);
 	}
 
-	const activeConv = conversations.find((c) => c.conversation_id === activeConvId);
+	const activeConv =
+		tab === "chats" ? conversations.find((c) => c.conversation_id === activeConvId) : undefined;
+	const name = user.display_name || user.handle;
+	const pending = incomingGrants.filter((g) => g.status === "pending");
+	const shared = myGrants.filter((g) => g.status === "active");
+	const tabs = [
+		["chats", "消息", conversations.reduce((sum, c) => sum + c.unread_count, 0)],
+		["friends", "联系人", incomingFriends.length],
+		["agents", "Agents", pending.length],
+		["tasks", "任务", 0],
+		["settings", "设置", 0],
+	] as const;
+	const query = search.trim().toLowerCase();
+	const results = conversations.filter(
+		(c) =>
+			chatTitle(c, user.user_id).toLowerCase().includes(query) ||
+			c.members.some(
+				(m) =>
+					m.principal_id !== user.user_id &&
+					(m.handle?.toLowerCase().includes(query.replace(/^@/, "")) ||
+						m.display_name?.toLowerCase().includes(query)),
+			),
+	);
+	const directPeers = new Set(
+		conversations.filter((c) => c.type !== "group").flatMap((c) => c.members.map((m) => m.principal_id)),
+	);
+	const matches = query
+		? [
+				...friends.map((f) => ({
+					id: f.user.user_id,
+					label: f.user.display_name || f.user.handle || "好友",
+					handle: f.user.handle,
+					agent: false,
+				})),
+				...agents
+					.filter((a) => a.status === "active")
+					.map((a) => ({ id: a.agent_id, label: a.name, handle: a.slug, agent: true })),
+				...shared.map((g) => ({ id: g.agent_id, label: g.agent_name, handle: g.agent_slug, agent: true })),
+			].filter(
+				(p) =>
+					!directPeers.has(p.id) &&
+					(p.label.toLowerCase().includes(query) ||
+						p.handle?.toLowerCase().includes(query.replace(/^@/, ""))),
+			)
+		: [];
+	const peer = activeConv?.members.find((m) => m.principal_id !== user.user_id);
+	const owned = agents.find((a) => a.agent_id === peer?.principal_id);
+	const chatAgents = activeConv?.members.filter((m) => m.principal_type === "agent") ?? [];
+	const title = activeConv ? chatTitle(activeConv, user.user_id) : "";
+	const closePublic = () => {
+		if (publicAgent) window.history.replaceState({}, "", "/");
+		setPublicAgent(null);
+	};
+	const selectChat = (id: string) => {
+		closePublic();
+		setTab("chats");
+		setActiveConvId(id);
+	};
+	const startChat = (id: string, agent = false, newThread = false) =>
+		run(async () => {
+			const dm = await apiFetch<{ conversation_id: string }>(
+				"/api/v1/conversations/" + (agent ? "agent-dm" : "dm"),
+				{ body: agent ? { agent_id: id, new_thread: newThread } : { peer_user_id: id } },
+			);
+			await refreshWorkspace();
+			setSearch("");
+			selectChat(dm.conversation_id);
+		});
+	const loggedOut = () =>
+		run(async () => {
+			await apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
+			saveSession(null);
+			location.replace("/");
+		});
+	const groupChat = group === "invite" ? activeConv : undefined;
+	const availableFriends = friends.filter(
+		(f) => !groupChat?.members.some((m) => m.principal_id === f.user.user_id),
+	);
+	const availableAgents = [
+		...agents.filter((a) => a.status === "active"),
+		...shared.filter((g) => g.allow_group_invite).map((g) => ({ agent_id: g.agent_id, name: g.agent_name })),
+	].filter((a) => !groupChat?.members.some((m) => m.principal_id === a.agent_id));
+	const notice = error && (
+		<button role="alert" className="error" onClick={() => setError(null)}>
+			{error}
+			<Icon name="close" size={16} />
+		</button>
+	);
 
 	return (
-		<div className={"workspace" + (activeConv || publicAgent ? " selected" : "")} style={styles.shell}>
-			{error && (
-				<button className="error" onClick={() => setError(null)}>
-					{error} ×
-				</button>
+		<div className={"workspace" + (activeConv || publicAgent ? " selected" : "")}>
+			{!group && !task && !adding && !editing && !conversationTasks && !lastShareUrl && notice}
+			{profile && (
+				<Sheet title="Agent 详情" close={() => setProfile(null)}>
+					<div className="empty preview">
+						<Avatar name={profile.name} kind="agent" size={68} />
+						<h2>{profile.name}</h2>
+						<small>
+							@{profile.slug} · {profile.online ? "在线" : "离线"}
+						</small>
+						{profile.description && <p>{profile.description}</p>}
+						{profile.owner && <small>由 {profile.owner.display_name || profile.owner.handle} 创建</small>}
+					</div>
+					{owned && (
+						<button
+							className="card-action"
+							onClick={() => {
+								setProfile(null);
+								setEditing(owned);
+							}}
+						>
+							使用权限与额度
+							<Icon name="next" size={15} />
+						</button>
+					)}
+				</Sheet>
 			)}
 			{group && (
-				<div className="scrim">
+				<Sheet
+					title={groupChat ? "成员与邀请" : "发起群聊"}
+					close={() => setGroup(null)}
+					footer={
+						<>
+							<button onClick={() => setGroup(null)}>{groupChat ? "完成" : "取消"}</button>
+							{(!groupChat || availableFriends.length > 0) && (
+								<button form="group" className="primary">
+									{groupChat ? "邀请" : "创建"}
+								</button>
+							)}
+						</>
+					}
+				>
+					{notice}
+					{groupChat && (
+						<>
+							<h3>群成员 · {groupChat.members.length}</h3>
+							<div className="list">
+								{groupChat.members.map((m) => (
+									<div className="row" key={m.principal_id}>
+										<Avatar name={m.display_name || m.handle || "成员"} kind={m.principal_type} size={32} />
+										{m.display_name || m.handle}
+										{m.principal_type === "agent" && <span className="tag">Agent</span>}
+									</div>
+								))}
+							</div>
+							{availableAgents.length > 0 && (
+								<>
+									<h3>添加 Agent</h3>
+									<div className="list">
+										{availableAgents.map((a) => (
+											<button
+												className="row"
+												key={a.agent_id}
+												onClick={() =>
+													run(async () => {
+														await apiFetch("/api/v1/conversations/" + groupChat.conversation_id + "/agents", {
+															body: { agent_id: a.agent_id },
+														});
+														await refreshWorkspace();
+														setGroup(null);
+													})
+												}
+											>
+												<Avatar name={a.name} kind="agent" size={32} />
+												<strong>{a.name}</strong>
+												<Icon name="add" />
+											</button>
+										))}
+									</div>
+								</>
+							)}
+						</>
+					)}
 					<form
-						className="modal"
+						id="group"
 						onSubmit={(event) => {
 							event.preventDefault();
 							const form = new FormData(event.currentTarget);
+							const member_user_ids = form.getAll("members");
+							if (groupChat && !member_user_ids.length) {
+								setError("请选择要邀请的好友");
+								return;
+							}
 							run(async () => {
-								const c = await apiFetch<{ conversation_id: string }>("/api/v1/conversations/groups", {
-									body: { title: form.get("name"), member_user_ids: form.getAll("members") },
-								});
+								let id = groupChat?.conversation_id;
+								if (id)
+									await apiFetch("/api/v1/conversations/" + id + "/members", { body: { member_user_ids } });
+								else {
+									const c = await apiFetch<{ conversation_id: string }>("/api/v1/conversations/groups", {
+										body: { title: form.get("name"), member_user_ids },
+									});
+									id = c.conversation_id;
+								}
 								await refreshWorkspace();
-								setActiveConvId(c.conversation_id);
-								setGroup(false);
+								selectChat(id);
+								setGroup(null);
 							});
 						}}
 					>
-						<h2>发起群聊</h2>
-						<input required name="name" placeholder="群聊名称" style={styles.input} />
-						{friends.map((f) => (
-							<label key={f.friendship_id}>
-								<input type="checkbox" name="members" value={f.user.user_id} />
-								{f.user.display_name || f.user.handle}
-							</label>
-						))}
-						<div className="actions">
-							<button type="button" onClick={() => setGroup(false)}>
-								取消
-							</button>
-							<button style={styles.primaryBtn}>创建</button>
-						</div>
+						{!groupChat && (
+							<input required maxLength={80} pattern=".*\S.*" name="name" placeholder="群聊名称" />
+						)}
+						{availableFriends.length > 0 && (
+							<>
+								<h3>邀请好友</h3>
+								<div className="list">
+									{availableFriends.map((f) => (
+										<label className="row" key={f.friendship_id}>
+											<Avatar size={32} name={f.user.display_name || f.user.handle || ""} />
+											<strong>{f.user.display_name || f.user.handle}</strong>
+											<input type="checkbox" name="members" value={f.user.user_id} />
+										</label>
+									))}
+								</div>
+							</>
+						)}
 					</form>
-				</div>
+				</Sheet>
 			)}
+
+			{conversationTasks && (
+				<Sheet title="会话任务" close={() => setConversationTasks(false)}>
+					{!task && notice}
+					<TaskList
+						tasks={tasks.filter((t) => t.conversation_id === activeConvId)}
+						open={(id) => run(() => openTask(id))}
+					/>
+				</Sheet>
+			)}
+
 			{task && (
-				<div className="scrim">
-					<article className="modal">
-						<button style={{ ...styles.smallBtn, float: "right" }} onClick={() => setTask(null)}>
-							关闭
-						</button>
-						<b>
-							{taskLabels[task.status]} · {task.agent_name}
-						</b>
-						<h3>{task.title}</h3>
-						<Report
-							text={task.input_prompt || task.error_message || task.result_summary || task.progress_text}
-						/>
-						{task.artifacts?.map((a, i) => (
-							<div key={i}>
-								<b>{a.name}</b>
-								{a.parts?.map((part, index) =>
-									part.file?.uri?.startsWith("r2://") ? (
-										<button
-											key={index}
-											className="card-action"
-											onClick={() =>
-												run(() =>
-													download(part.file!.uri!.slice(5), part.file!.name || a.name || "文件"),
-												)
-											}
-										>
-											{part.file.name || "下载文件"}
-										</button>
-									) : part.file?.uri?.startsWith("https://") ? (
-										<a key={index} rel="noreferrer" href={part.file.uri} target="_blank">
-											{part.file.name || "查看文件"}
-										</a>
-									) : (
-										<Report key={index} text={part.text} />
-									),
-								)}
-							</div>
-						))}
-						{task.steps?.map((step, i) => (
-							<p className="step" key={i}>
-								{taskLabels[step.status]} {step.detail}
-							</p>
-						))}
-						{task.status === "input-required" &&
-							(task.input_target === "owner_approval" ? task.owner_user_id : task.caller_user_id) ===
-								user.user_id && (
-								<>
-									{task.input_target === "caller_input" && (
-										<input
-											style={styles.input}
-											placeholder="补充信息"
-											value={input}
-											onChange={(e) => setInput(e.target.value)}
-										/>
-									)}
-									<button
-										style={styles.primaryBtn}
-										onClick={() =>
-											run(async () => {
-												await apiFetch(`/api/v1/tasks/${task.task_id}/resume`, {
-													body: { approved: true, text: input || undefined },
-												});
-												await openTask(task.task_id);
-											})
-										}
-									>
-										{task.input_target === "owner_approval" ? "批准继续" : "提交并继续"}
-									</button>
-								</>
-							)}
-						<div className="actions">
+				<Sheet
+					title="任务详情"
+					wide
+					close={() => setTask(null)}
+					footer={
+						<>
 							{["working", "queued", "submitted", "input-required"].includes(task.status) && (
 								<button
 									onClick={() =>
@@ -859,6 +1183,7 @@ export function App() {
 							{conversations.some((c) => c.conversation_id === task.conversation_id) && (
 								<button
 									onClick={() => {
+										setConversationTasks(false);
 										setTab("chats");
 										setActiveConvId(task.conversation_id);
 										setTask(null);
@@ -867,730 +1192,792 @@ export function App() {
 									打开会话
 								</button>
 							)}
+							<button className="primary" onClick={() => setTask(null)}>
+								完成
+							</button>
+						</>
+					}
+				>
+					{notice}
+					<div className="cardTitle">
+						<TaskIcon status={task.status} />
+						<strong>{taskLabels[task.status]}</strong>
+						<small>{task.agent_name}</small>
+					</div>
+					<h3>{task.title}</h3>
+					<Report
+						text={task.input_prompt || task.error_message || task.result_summary || task.progress_text}
+					/>
+					{task.artifacts?.map((a, i) => (
+						<div key={i} className="artifact">
+							<b>{a.name}</b>
+							{a.parts?.map((part, index) =>
+								part.file?.uri?.startsWith("r2://") ? (
+									<button
+										key={index}
+										className="card-action"
+										onClick={() =>
+											run(() => download(part.file!.uri!.slice(5), part.file!.name || a.name || "文件"))
+										}
+									>
+										{part.file.name || "下载文件"}
+									</button>
+								) : part.file?.uri?.startsWith("https://") ? (
+									<a key={index} rel="noreferrer" href={part.file.uri} target="_blank">
+										{part.file.name || "查看文件"}
+									</a>
+								) : (
+									<Report key={index} text={part.text} />
+								),
+							)}
 						</div>
-					</article>
-				</div>
+					))}
+					{task.steps?.map((step, i) => (
+						<p className="step" key={i}>
+							{taskLabels[step.status]} {step.detail}
+						</p>
+					))}
+					{task.status === "input-required" &&
+						(task.input_target === "owner_approval" ? task.owner_user_id : task.caller_user_id) ===
+							user.user_id && (
+							<>
+								{task.input_target === "caller_input" && (
+									<input
+										className="field"
+										placeholder="补充信息"
+										value={input}
+										onChange={(e) => setInput(e.target.value)}
+									/>
+								)}
+								<button
+									className="primary"
+									onClick={() =>
+										run(async () => {
+											await apiFetch(`/api/v1/tasks/${task.task_id}/resume`, {
+												body: { approved: true, text: input || undefined },
+											});
+											await openTask(task.task_id);
+										})
+									}
+								>
+									{task.input_target === "owner_approval" ? "批准继续" : "提交并继续"}
+								</button>
+							</>
+						)}
+				</Sheet>
 			)}
 			{editing && (
 				<Permissions
 					agent={editing}
 					close={() => setEditing(null)}
 					submit={async (body) => {
-						await apiFetch(`/api/v1/agents/${editing.agent_id}`, { method: "PATCH", body });
+						await apiFetch("/api/v1/agents/" + editing.agent_id, { method: "PATCH", body });
 						await refreshWorkspace();
 					}}
 				/>
 			)}
-			<aside style={styles.sidebar}>
-				<div style={styles.sideHeader}>
-					<div>
-						<strong>{user.display_name || user.handle}</strong>
-						<div style={{ fontSize: 12, color: "#64748b" }}>@{user.handle}</div>
-					</div>
-					<button
-						style={styles.smallBtn}
-						onClick={() =>
-							run(async () => {
-								await apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
-								saveSession(null);
-								setUser(null);
-								setActiveConvId(null);
-								setMessages([]);
-								setTask(null);
-								setLastShareUrl(null);
-								setCode("");
-								setOtpSent(false);
-							})
-						}
-					>
-						退出
-					</button>
-				</div>
-
-				<div style={styles.tabs}>
-					{(["chats", "friends", "agents", "tasks"] as const).map((t) => (
-						<button
-							key={t}
-							style={{
-								...styles.tabBtn,
-								fontWeight: tab === t ? 700 : 400,
-								background: tab === t ? "#e2e8f0" : "transparent",
-							}}
-							onClick={() => setTab(t)}
-						>
-							{t === "chats" ? "消息" : t === "friends" ? "联系人" : t === "tasks" ? "任务" : "Agents"}
-						</button>
-					))}
-				</div>
-
-				<div style={styles.sideList}>
-					{tab === "tasks" &&
-						tasks.map((t) => (
-							<button key={t.task_id} className="chatRow" onClick={() => run(() => openTask(t.task_id))}>
-								<div>
-									<strong>{t.title}</strong>
-									<small>
-										{t.agent_name} · {taskLabels[t.status]}
-									</small>
-								</div>
-							</button>
-						))}
-					{tab === "tasks" && !tasks.length && <p className="hint">暂无任务</p>}
-					{tab === "chats" && (
+			{adding && (
+				<Sheet
+					title="添加 Agent"
+					close={() => setAdding(false)}
+					footer={
 						<>
-							<div className="search">
-								<input
-									placeholder="搜索联系人、群聊或 Agent"
-									value={search}
-									onChange={(e) => setSearch(e.target.value)}
-								/>
-								<button aria-label="发起群聊" title="发起群聊" onClick={() => setGroup(true)}>
-									＋
-								</button>
-							</div>
-							{!search && incomingGrants.filter((g) => g.status === "pending").map(grantCard)}
-							{conversations
-								.filter((c) => chatTitle(c, user.user_id).toLowerCase().includes(search.toLowerCase()))
-								.map((c) => {
-									const label = chatTitle(c, user.user_id);
-									return (
-										<button
-											className={"chatRow" + (activeConvId === c.conversation_id ? " current" : "")}
-											key={c.conversation_id}
-											onClick={() => setActiveConvId(c.conversation_id)}
-										>
-											<span className={"avatar " + c.type}>
-												{c.type === "dm_agent" ? "✦" : label[0]}
-											</span>
-											<div>
-												<strong>{label}</strong>
-												<small>{c.last_preview || "暂无消息"}</small>
-											</div>
-											<time>
-												{new Date(c.updated_at).toLocaleTimeString("zh-CN", {
-													hour: "2-digit",
-													minute: "2-digit",
-												})}
-												{c.unread_count > 0 && <b>{c.unread_count}</b>}
-											</time>
-										</button>
-									);
-								})}
-							{!conversations.length && <p className="hint">从联系人或 Agents 发起对话</p>}
+							<button onClick={() => setAdding(false)}>取消</button>
+							<button form="addAgent" className="primary">
+								接入
+							</button>
 						</>
-					)}
-
-					{tab === "friends" && (
-						<div style={{ padding: 12 }}>
-							<div style={{ display: "flex", gap: 6, marginBottom: 12 }}>
-								<input
-									style={{ ...styles.input, marginBottom: 0 }}
-									placeholder="输入好友用户名 / ID"
-									value={friendHandle}
-									onChange={(e) => setFriendHandle(e.target.value)}
-								/>
-								<button
-									style={styles.smallBtn}
-									onClick={() =>
-										run(async () => {
-											await apiFetch("/api/v1/friends/requests", {
-												body: { handle: friendHandle.replace(/^@/, "") },
-											});
-											setFriendHandle("");
-											await refreshWorkspace();
-										})
-									}
-								>
-									添加
-								</button>
-							</div>
-							{incomingFriends.map((r) => (
-								<div key={r.friendship_id} style={styles.listRow}>
-									<span>@{r.user.handle}</span>
-									<button
-										style={styles.smallBtn}
-										onClick={() =>
-											run(async () => {
-												await apiFetch(`/api/v1/friends/requests/${r.friendship_id}/accept`, {
-													method: "POST",
-												});
-												await refreshWorkspace();
-											})
-										}
-									>
-										同意
-									</button>
-								</div>
-							))}
-							{friends.map((f) => (
-								<div key={f.friendship_id} style={styles.listRow}>
-									<div>
-										<strong>{f.user.display_name || f.user.handle}</strong>
-										<div style={{ fontSize: 12, color: "#64748b" }}>@{f.user.handle}</div>
-									</div>
-									<button
-										style={styles.smallBtn}
-										onClick={() =>
-											run(async () => {
-												const dm = await apiFetch<{ conversation_id: string }>(
-													"/api/v1/conversations/dm",
-													{ body: { peer_user_id: f.user.user_id } },
-												);
-												await refreshWorkspace();
-												setTab("chats");
-												setActiveConvId(dm.conversation_id);
-											})
-										}
-									>
-										私聊
-									</button>
-								</div>
-							))}
-						</div>
-					)}
-
-					{tab === "agents" && (
-						<div style={{ padding: 12 }}>
-							<div style={{ marginBottom: 14, paddingBottom: 12, borderBottom: "1px solid #e2e8f0" }}>
-								<div style={{ fontSize: 12, color: "#475569", marginBottom: 8 }}>
-									接入远端 A2A Agent（本机 Harness 请在桌面端自动检测并接入）
-								</div>
-								<input
-									style={styles.input}
-									placeholder="唯一标识 ID (如 my_agent)"
-									value={newAgentSlug}
-									onChange={(e) => setNewAgentSlug(e.target.value)}
-								/>
-								<input
-									style={styles.input}
-									placeholder="Agent 名称"
-									value={newAgentName}
-									onChange={(e) => setNewAgentName(e.target.value)}
-								/>
-								<input
-									style={styles.input}
-									placeholder="远端 A2A 地址 (https://agent.example.com)"
-									value={newAgentUrl}
-									onChange={(e) => setNewAgentUrl(e.target.value)}
-								/>
-								<button
-									style={styles.primaryBtn}
-									onClick={() =>
-										run(async () => {
-											await apiFetch("/api/v1/agents", {
-												body: {
-													slug: newAgentSlug,
-													name: newAgentName,
-													transport_type: "a2a",
-													a2a_endpoint_url: newAgentUrl,
-												},
-											});
-											setNewAgentSlug("");
-											setNewAgentName("");
-											setNewAgentUrl("");
-											await refreshWorkspace();
-										})
-									}
-								>
-									接入远端 A2A Agent
-								</button>
-							</div>
-
-							{lastShareUrl && (
-								<div
-									style={{
-										fontSize: 12,
-										background: "#f1f5f9",
-										padding: 8,
-										borderRadius: 8,
-										marginBottom: 10,
-										wordBreak: "break-all",
-									}}
-								>
-									分享链接：{lastShareUrl}
-								</div>
-							)}
-
-							{agents.map((a) => (
-								<div
-									key={a.agent_id}
-									style={{
-										...styles.listRow,
-										flexDirection: "column",
-										alignItems: "flex-start",
-										gap: 6,
-									}}
-								>
-									<div>
-										<strong>{a.name}</strong>{" "}
-										<span style={{ fontSize: 11, color: a.online ? "#047857" : "#64748b" }}>
-											(
-											{a.online
-												? "在线"
-												: a.transport_type === "local_harness"
-													? "离线 · 需桌面端在线"
-													: "离线"}
-											)
-										</span>
-									</div>
-									<div style={{ display: "flex", gap: 6 }}>
-										<button
-											style={styles.smallBtn}
-											onClick={() =>
-												run(async () => {
-													const dm = await apiFetch<{ conversation_id: string }>(
-														"/api/v1/conversations/agent-dm",
-														{ body: { agent_id: a.agent_id } },
-													);
-													await refreshWorkspace();
-													setTab("chats");
-													setActiveConvId(dm.conversation_id);
-												})
-											}
-										>
-											对话
-										</button>
-										<button
-											style={styles.smallBtn}
-											onClick={() =>
-												run(async () => {
-													const res = await apiFetch<{ link: { url: string } }>(
-														`/api/v1/agents/${a.agent_id}/share-links`,
-														{
-															body: {
-																auto_approve: a.access_mode === "share_link_auto",
-																daily_requests: a.default_quota?.daily_requests ?? 20,
-																...a.default_quota,
-																max_claims: 20,
-																expires_in_hours: 168,
-															},
-														},
-													);
-													setLastShareUrl(res.link.url);
-												})
-											}
-										>
-											生成分享链接
-										</button>
-										<button style={styles.smallBtn} onClick={() => setEditing(a)}>
-											权限与额度
-										</button>
-										{a.transport_type === "a2a" && (
-											<button
-												style={{ ...styles.smallBtn, color: "#dc2626" }}
-												onClick={() =>
-													run(async () => {
-														if (!window.confirm(`确认删除远端 Agent「${a.name}」？`)) return;
-														await apiFetch(`/api/v1/agents/${a.agent_id}`, {
-															method: "DELETE",
-														});
-														await refreshWorkspace();
-													})
-												}
-											>
-												删除
-											</button>
-										)}
-									</div>
-								</div>
-							))}
-
-							{incomingGrants.length > 0 && (
-								<div style={{ marginTop: 12 }}>
-									<div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>使用授权审批</div>
-									{incomingGrants.map((g) => (
-										<div key={g.grant_id} style={styles.listRow}>
-											<div style={{ fontSize: 12 }}>
-												@{g.grantee_handle || "user"} → {g.agent_name} ({g.status})
-											</div>
-											{g.status === "active" && (
-												<button
-													style={styles.smallBtn}
-													onClick={() =>
-														run(async () => {
-															await apiFetch(`/api/v1/grants/${g.grant_id}/revoke`, { method: "POST" });
-															await refreshWorkspace();
-														})
-													}
-												>
-													撤销
-												</button>
-											)}
-											{g.status === "pending" && (
-												<button
-													style={styles.smallBtn}
-													onClick={() =>
-														run(async () => {
-															await apiFetch(`/api/v1/grants/${g.grant_id}/decide`, {
-																body: { decision: "approve" },
-															});
-															await refreshWorkspace();
-														})
-													}
-												>
-													批准
-												</button>
-											)}
-										</div>
-									))}
-								</div>
-							)}
-
-							{myGrants.filter((g) => g.status === "active").length > 0 && (
-								<div style={{ marginTop: 12 }}>
-									<div style={{ fontSize: 12, fontWeight: 700, marginBottom: 6 }}>已获授权的 Agent</div>
-									{myGrants
-										.filter((g) => g.status === "active")
-										.map((g) => (
-											<div key={g.grant_id} style={styles.listRow}>
-												<span style={{ fontSize: 13 }}>{g.agent_name}</span>
-												<button
-													style={styles.smallBtn}
-													onClick={() =>
-														run(async () => {
-															const dm = await apiFetch<{ conversation_id: string }>(
-																"/api/v1/conversations/agent-dm",
-																{ body: { agent_id: g.agent_id } },
-															);
-															await refreshWorkspace();
-															setTab("chats");
-															setActiveConvId(dm.conversation_id);
-														})
-													}
-												>
-													对话
-												</button>
-											</div>
-										))}
-								</div>
-							)}
-						</div>
-					)}
-				</div>
-			</aside>
-
-			<section style={styles.main}>
-				{publicAgent && (
-					<div
-						style={{
-							padding: 14,
-							background: "#eff6ff",
-							borderBottom: "1px solid #bfdbfe",
-							display: "flex",
-							justifyContent: "space-between",
-							alignItems: "center",
+					}
+				>
+					{notice}
+					<form
+						id="addAgent"
+						onSubmit={(event) => {
+							event.preventDefault();
+							const data = new FormData(event.currentTarget);
+							run(async () => {
+								await apiFetch("/api/v1/agents", {
+									body: {
+										slug: data.get("slug"),
+										name: data.get("name"),
+										transport_type: "a2a",
+										a2a_endpoint_url: data.get("url"),
+									},
+								});
+								await refreshWorkspace();
+								setAdding(false);
+							});
 						}}
 					>
-						<div>
-							<strong>分享 Agent：{publicAgent.name}</strong>（@{publicAgent.slug}）
-						</div>
-						<button style={styles.smallBtn} onClick={handleClaimPublicAgent}>
-							领取 / 申请使用
-						</button>
-					</div>
-				)}
-				{activeConv ? (
-					<>
-						<header style={styles.chatHeader}>
+						<h3>通过 A2A 连接</h3>
+						<label>
+							Agent 名称
+							<input name="name" required placeholder="例如 Research Agent" />
+						</label>
+						<label>
+							唯一标识 ID
+							<input name="slug" required placeholder="例如 research_agent" />
+						</label>
+						<label>
+							远端 A2A 地址
+							<input name="url" required type="url" placeholder="https://agent.example.com" />
+						</label>
+						<p className="hint">如需接入本机 Harness，请在桌面端操作。</p>
+					</form>
+				</Sheet>
+			)}
+			{lastShareUrl && (
+				<Sheet
+					title="分享 Agent"
+					close={() => setLastShareUrl(null)}
+					footer={
+						<>
+							<button onClick={() => setLastShareUrl(null)}>完成</button>
 							<button
-								className="back"
-								onClick={() => {
-									setActiveConvId(null);
-									setPublicAgent(null);
-								}}
+								className="primary"
+								onClick={() =>
+									run(async () => {
+										await navigator.clipboard.writeText(lastShareUrl);
+										setCopied(true);
+									})
+								}
 							>
-								‹ 消息
+								{copied ? "已复制" : "复制链接"}
 							</button>
-							<strong>{chatTitle(activeConv, user.user_id)}</strong>
-							{activeConv.type === "dm_agent" && (
-								<button
-									style={styles.smallBtn}
-									onClick={() =>
-										run(async () => {
-											const agent_id = activeConv.members.find(
-												(m) => m.principal_type === "agent",
-											)?.principal_id;
-											const c = await apiFetch<{ conversation_id: string }>(
-												"/api/v1/conversations/agent-dm",
-												{ body: { agent_id, new_thread: true } },
-											);
-											await refreshWorkspace();
-											setActiveConvId(c.conversation_id);
-										})
-									}
-								>
-									新建对话
+						</>
+					}
+				>
+					{notice}
+					<p>分享链接有效期为 7 天，最多可领取 20 次。</p>
+					<input aria-label="分享链接" readOnly value={lastShareUrl} onFocus={(e) => e.target.select()} />
+				</Sheet>
+			)}
+
+			<nav aria-label="主导航">
+				<button
+					className="profile"
+					onClick={() => {
+						closePublic();
+						setTab("settings");
+					}}
+				>
+					<Avatar name={name} size={36} />
+					<span className="identity">
+						<strong>{name}</strong>
+						<small>@{user.handle}</small>
+					</span>
+				</button>
+				{tabs.map(([key, label, count]) => (
+					<button
+						key={key}
+						className={"navItem " + key}
+						title={label}
+						aria-label={label}
+						aria-current={tab === key ? "page" : undefined}
+						onClick={() => {
+							closePublic();
+							setTab(key);
+						}}
+					>
+						<Icon name={key} size={20} />
+						<span>{label}</span>
+						<Badge count={count} />
+					</button>
+				))}
+			</nav>
+			{tab === "chats" ? (
+				<>
+					<Inbox>
+						<header>
+							<h1>消息</h1>
+							<Menu label="新建" icon="compose">
+								<button onClick={() => setGroup("create")}>
+									<Icon name="friends" />
+									发起群聊
 								</button>
-							)}
-							{activeConv.type === "group" && (
-								<select
-									aria-label="邀请 Agent"
-									value=""
-									onChange={(e) => {
-										const agent_id = e.target.value;
-										if (agent_id)
-											run(async () => {
-												await apiFetch(`/api/v1/conversations/${activeConvId}/agents`, {
-													body: { agent_id },
-												});
-												await refreshWorkspace();
-											});
+								<button
+									onClick={() => {
+										closePublic();
+										setTab("friends");
 									}}
 								>
-									<option value="">添加 Agent</option>
-									{[
-										...agents,
-										...myGrants
-											.filter((g) => g.allow_group_invite && g.status === "active")
-											.map((g) => ({ agent_id: g.agent_id, name: g.agent_name })),
-									]
-										.filter((a) => !activeConv.members.some((m) => m.principal_id === a.agent_id))
-										.map((a) => (
-											<option key={a.agent_id} value={a.agent_id}>
-												{a.name}
-											</option>
-										))}
-								</select>
-							)}
+									<Icon name="add" />
+									添加好友
+								</button>
+								<button
+									onClick={() => {
+										closePublic();
+										setTab("agents");
+									}}
+								>
+									<Icon name="agents" />
+									查看 Agents
+								</button>
+								<button onClick={() => run(refreshWorkspace)}>
+									<Icon name="refresh" />
+									刷新
+								</button>
+							</Menu>
 						</header>
-						<div style={styles.msgList}>
-							{messages
-								.filter((m) => m.conversation_id === activeConvId)
-								.map((m) => {
-									const isMe = m.sender_id === user.user_id;
-									const meta = metaOf(m);
-									const sender = activeConv.members.find((p) => p.principal_id === m.sender_id);
-									return (
-										<div
-											key={m.client_msg_id || m.message_id}
-											style={{
-												alignSelf: isMe ? "flex-end" : "flex-start",
-												maxWidth: "70%",
-												background: m.type === "task_card" ? "#f8fafc" : isMe ? "#2465fa" : "#f1f5f9",
-												color: m.type === "task_card" ? "#0f172a" : isMe ? "#fff" : "#0f172a",
-												border: m.type === "task_card" ? "1px solid #cbd5e1" : "none",
-												padding: "10px 14px",
-												borderRadius: 12,
-												whiteSpace: "pre-wrap",
-											}}
-										>
-											{!isMe && (
+						<label className="search">
+							<Icon name="search" size={17} />
+							<input
+								type="search"
+								aria-label="搜索会话"
+								placeholder="搜索联系人、群聊或 Agent"
+								value={search}
+								onChange={(e) => setSearch(e.target.value)}
+							/>
+						</label>
+						<div className="threads">
+							{!query && pending.map(grantCard)}
+							{results.map((c) => {
+								const label = chatTitle(c, user.user_id);
+								const sender =
+									c.type === "group" &&
+									c.members.find((m) => m.principal_id === c.last_sender_id)?.display_name;
+								return (
+									<button
+										className="chatRow"
+										key={c.conversation_id}
+										aria-current={activeConvId === c.conversation_id && !publicAgent ? "true" : undefined}
+										onClick={() => selectChat(c.conversation_id)}
+									>
+										<Avatar name={label} kind={c.type} />
+										<span className="identity">
+											<span className="line">
+												<strong>{label}</strong>
+												{c.type === "dm_agent" && <span className="tag">Agent</span>}
+												<time>{chatTime(c.updated_at)}</time>
+											</span>
+											<span className="line">
 												<small>
-													{sender?.display_name || sender?.handle} ·{" "}
-													{new Date(m.created_at).toLocaleTimeString()}
+													{sender ? sender + "：" : ""}
+													{c.last_preview || "暂无消息"}
+												</small>
+												<Badge count={c.unread_count} />
+											</span>
+										</span>
+									</button>
+								);
+							})}
+							{matches.map((p) => (
+								<button key={p.id} className="chatRow" onClick={() => startChat(p.id, p.agent)}>
+									<Avatar name={p.label} kind={p.agent ? "agent" : "user"} />
+									<span className="identity">
+										<strong>{p.label}</strong>
+										<small>@{p.handle}</small>
+									</span>
+									<Icon name="chats" />
+								</button>
+							))}
+							{!results.length && !matches.length && (
+								<p className="empty">{query ? "没有匹配的会话" : "从联系人或 Agents 发起对话"}</p>
+							)}
+						</div>
+					</Inbox>
+					<main className="chat">
+						{publicAgent ? (
+							<div className="empty preview">
+								<Avatar name={publicAgent.name} kind="agent" size={72} />
+								<h2>{publicAgent.name}</h2>
+								<small>
+									@{publicAgent.slug} · {publicAgent.online ? "在线" : "离线"}
+								</small>
+								<p>{publicAgent.description}</p>
+								<button className="primary" onClick={handleClaimPublicAgent}>
+									领取 / 申请使用
+								</button>
+								<button onClick={closePublic}>返回消息</button>
+							</div>
+						) : activeConv ? (
+							<div className="thread" key={activeConv.conversation_id}>
+								<header>
+									<button className="icon back" aria-label="返回消息" onClick={() => setActiveConvId(null)}>
+										<Icon name="back" />
+									</button>
+									{activeConv.type === "dm_agent" && peer?.handle ? (
+										<button
+											className="agentTitle"
+											aria-label="Agent 详情"
+											onClick={() =>
+												run(async () => {
+													const result = await apiFetch<{ agent: PublicAgentPreview }>(
+														"/api/v1/public/agents/" + encodeURIComponent(peer.handle!),
+														{ auth: false },
+													);
+													if (active.current === activeConv.conversation_id) setProfile(result.agent);
+												})
+											}
+										>
+											<Avatar name={title} kind="agent" size={36} />
+											<span className="identity">
+												<strong>{title}</strong>
+												<small>
+													{owned
+														? owned.status === "paused"
+															? "已暂停"
+															: (owned.online ? "在线" : "离线") + " · 我的 Agent"
+														: "好友分享"}
+												</small>
+											</span>
+										</button>
+									) : (
+										<div className="identity">
+											<strong>{title}</strong>
+											{activeConv.type === "group" && (
+												<small>
+													{activeConv.members.length} 位成员 · {chatAgents.length} 个 Agent
 												</small>
 											)}
-											{m.type === "task_card" && <h4>{taskLabels[String(meta.status)]}</h4>}
-											{m.type === "media" && typeof meta.key === "string" ? (
-												<button
-													className="card-action"
-													onClick={() =>
-														run(() => download(String(meta.key), String(meta.name || m.content)))
-													}
-												>
-													↓ {m.content} · {Math.ceil(Number(meta.size) / 1024)} KB
-												</button>
-											) : m.type === "markdown" ? (
-												<Report text={m.content} />
-											) : (
-												<div>{m.content}</div>
-											)}
-											{m.type === "task_card" && (
-												<button
-													className="card-action"
-													onClick={() => run(() => openTask(String(meta.task_id)))}
-												>
-													查看任务详情
-												</button>
-											)}
-											{m.type === "agent_card" && (
-												<button
-													className="card-action"
-													onClick={() => {
-														if (typeof meta.share_url !== "string") return;
-														const url = new URL(meta.share_url, location.origin);
-														if (url.origin === location.origin && url.pathname.startsWith("/a/"))
-															location.assign("/web" + url.pathname + url.search);
-													}}
-												>
-													查看 Agent 名片
-												</button>
-											)}
 										</div>
-									);
-								})}
-							{activeConv.type === "dm_human" &&
-								incomingGrants
-									.filter(
-										(g) =>
-											g.status === "pending" &&
-											activeConv.members.some((m) => m.principal_id === g.grantee_user_id),
-									)
-									.map(grantCard)}
-							<div ref={end} />
-						</div>
-						{activeConv.type === "group" && (
-							<div className="mentions">
-								{activeConv.members
-									.filter((m) => m.principal_type === "agent")
-									.map((m) => (
+									)}
+									{activeConv.type === "dm_agent" && peer && (
 										<button
-											key={m.principal_id}
-											onClick={() => setDraft((prev) => prev + "@" + m.handle + " ")}
+											className="icon"
+											title="新建对话"
+											aria-label="新建对话"
+											onClick={() => startChat(peer.principal_id, true, true)}
 										>
-											@{m.display_name}
+											<Icon name="compose" />
 										</button>
-									))}
+									)}
+									{activeConv.type === "group" && (
+										<button
+											className="icon"
+											aria-label="成员与邀请"
+											title="成员与邀请"
+											onClick={() => setGroup("invite")}
+										>
+											<Icon name="friends" />
+										</button>
+									)}
+									<Menu label="会话选项" icon="more">
+										<button onClick={() => setConversationTasks(true)}>
+											<Icon name="tasks" />
+											会话任务
+										</button>
+										<button onClick={() => run(() => history(activeConv.conversation_id))}>
+											<Icon name="refresh" />
+											重新同步
+										</button>
+									</Menu>
+								</header>
+								<div className="messages" role="log" aria-label="聊天消息">
+									{messages
+										.filter((m) => m.conversation_id === activeConvId)
+										.map((m) => (
+											<ChatMessage
+												key={m.message_id}
+												m={m}
+												activeConv={activeConv}
+												userId={user.user_id}
+												tasks={tasks}
+												run={run}
+												openTask={openTask}
+												download={download}
+												setReply={(message) => {
+													setReply(message);
+													composer.current?.focus();
+												}}
+											/>
+										))}
+									{activeConv.type === "dm_human" &&
+										pending
+											.filter((g) => activeConv.members.some((m) => m.principal_id === g.grantee_user_id))
+											.map(grantCard)}
+									<div ref={end} />
+								</div>
+								<div className="composer">
+									{reply && (
+										<div className="replyPreview">
+											<span>回复　{reply.content}</span>
+											<button className="icon" aria-label="取消引用" onClick={() => setReply(null)}>
+												<Icon name="close" size={15} />
+											</button>
+										</div>
+									)}
+									<input
+										type="file"
+										ref={picker}
+										hidden
+										onChange={(e) => {
+											const f = e.target.files?.[0];
+											e.target.value = "";
+											if (f) run(() => upload(f));
+										}}
+									/>
+									<Menu label="更多操作" icon="add" placement="above">
+										<button disabled={uploading} onClick={() => picker.current?.click()}>
+											<Icon name="file" />
+											{uploading ? "上传中…" : "发送图片或文件"}
+										</button>
+										{activeConv.type === "group" && (
+											<button onClick={() => setGroup("invite")}>
+												<Icon name="friends" />
+												邀请群成员
+											</button>
+										)}
+										{activeConv.type === "group" &&
+											chatAgents
+												.filter((m) => m.handle)
+												.map((m) => (
+													<button
+														key={m.principal_id}
+														onClick={() => {
+															setDraft(draft + "@" + m.handle + " ");
+															composer.current?.focus();
+														}}
+													>
+														<Avatar name="Agent" kind="agent" size={20} />@{m.display_name || m.handle}
+													</button>
+												))}
+										<button onClick={() => setConversationTasks(true)}>
+											<Icon name="tasks" />
+											查看任务
+										</button>
+									</Menu>
+									<textarea
+										aria-label="输入消息"
+										placeholder={
+											activeConv.type === "group" ? "输入消息或 @Agent" : "向 " + title + " 发送消息"
+										}
+										rows={1}
+										ref={composer}
+										value={draft}
+										onChange={(e) => setDraft(e.target.value)}
+										onKeyDown={(e) => {
+											if (
+												e.key === "Enter" &&
+												!e.shiftKey &&
+												!e.nativeEvent.isComposing &&
+												e.keyCode !== 229
+											) {
+												e.preventDefault();
+												void handleSendMessage();
+											}
+										}}
+									/>
+									<button
+										className="send"
+										aria-label="发送"
+										title="发送 (Enter)，换行 (Shift + Enter)"
+										disabled={!draft.trim()}
+										onClick={handleSendMessage}
+									>
+										<Icon name="send" size={20} />
+									</button>
+								</div>
+							</div>
+						) : (
+							<div className="empty placeholder">
+								<Icon name="chats" size={50} />
+								<h2>选择会话</h2>
 							</div>
 						)}
-						<div style={styles.composer}>
-							<input
-								type="file"
-								ref={picker}
-								hidden
-								onChange={(e) => {
-									const f = e.target.files?.[0];
-									e.target.value = "";
-									if (f) run(() => upload(f));
-								}}
-							/>
-							<button
-								className="attach"
-								title="发送文件"
-								aria-label="发送文件"
-								disabled={uploading}
-								onClick={() => picker.current?.click()}
-							>
-								{uploading ? "…" : "＋"}
-							</button>
-							<input
-								style={{ ...styles.input, marginBottom: 0, flex: 1 }}
-								placeholder="输入消息（按 Enter 发送）"
-								value={draft}
-								onChange={(e) => setDraft(e.target.value)}
-								onKeyDown={(e) => {
-									if (e.key === "Enter" && !e.nativeEvent.isComposing) handleSendMessage();
-								}}
-							/>
-							<button style={styles.primaryBtn} onClick={handleSendMessage}>
-								发送
-							</button>
-						</div>
-					</>
-				) : (
-					<div style={{ margin: "auto", color: "#64748b" }}>
-						{publicAgent && (
-							<button
-								onClick={() => {
-									setPublicAgent(null);
-									window.history.replaceState({}, "", "/");
-								}}
-							>
-								返回消息
+					</main>
+				</>
+			) : (
+				<main className="page">
+					<header>
+						<h1>{tabs.find(([key]) => key === tab)?.[1]}</h1>
+						{tab === "friends" && (
+							<button onClick={() => setGroup("create")}>
+								<Icon name="friends" size={16} />
+								发起群聊
 							</button>
 						)}
-						在左侧选择会话、添加好友或接入你的 Agent
+						{tab === "agents" && (
+							<button className="primary" onClick={() => setAdding(true)}>
+								<Icon name="add" size={16} />
+								添加 Agent
+							</button>
+						)}
+					</header>
+					<div className="pageScroll">
+						<div className="pageContent">
+							{tab === "tasks" && <TaskList tasks={tasks} open={(id) => run(() => openTask(id))} />}
+							{tab === "settings" && (
+								<>
+									<h3>我的账号</h3>
+									<div className="list">
+										<div className="row">
+											<Avatar name={name} size={48} />
+											<div className="identity">
+												<strong>{name}</strong>
+												<small>@{user.handle}</small>
+											</div>
+										</div>
+										{user.email && (
+											<div className="row">
+												<strong>邮箱</strong>
+												{user.email}
+											</div>
+										)}
+										<div className="row">
+											<strong>当前设备</strong>Web 浏览器
+										</div>
+									</div>
+									<button className="danger logout" onClick={loggedOut}>
+										退出登录
+									</button>
+								</>
+							)}
+							{tab === "friends" && (
+								<>
+									<h3>添加好友</h3>
+									<form
+										className="inline"
+										onSubmit={(e) => {
+											e.preventDefault();
+											run(async () => {
+												const result = await apiFetch<{ users: User[] }>(
+													"/api/v1/friends/search?q=" + encodeURIComponent(friendHandle.trim()),
+												);
+												setFound(result.users);
+											});
+										}}
+									>
+										<input
+											type="search"
+											placeholder="搜索 @用户名或邮箱"
+											value={friendHandle}
+											onChange={(e) => {
+												setFriendHandle(e.target.value);
+												setFound(null);
+											}}
+										/>
+										<button className="primary" disabled={friendHandle.trim().replace(/^@/, "").length < 2}>
+											搜索
+										</button>
+									</form>
+									{found && (
+										<div className="list">
+											{!found.length && <p className="empty">未找到用户</p>}
+											{found.map((u) => (
+												<div className="row" key={u.user_id}>
+													<Avatar size={36} name={u.display_name || u.handle || ""} />
+													<div className="identity">
+														<strong>{u.display_name || u.handle}</strong>
+														<small>@{u.handle}</small>
+													</div>
+													{friends.some((f) => f.user.user_id === u.user_id) ? (
+														<button onClick={() => startChat(u.user_id)}>私聊</button>
+													) : (
+														<button
+															onClick={() =>
+																run(async () => {
+																	await apiFetch("/api/v1/friends/requests", {
+																		body: { target_user_id: u.user_id },
+																	});
+																	setFound(null);
+																	setFriendHandle("");
+																	await refreshWorkspace();
+																})
+															}
+														>
+															发送申请
+														</button>
+													)}
+												</div>
+											))}
+										</div>
+									)}
+									{incomingFriends.length > 0 && (
+										<>
+											<h3>好友申请</h3>
+											<div className="list">
+												{incomingFriends.map((r) => (
+													<div className="row" key={r.friendship_id}>
+														<Avatar name={r.user.display_name || r.user.handle || ""} />
+														<div className="identity">
+															<strong>{r.user.display_name || r.user.handle}</strong>
+															<small>{r.note || "@" + r.user.handle}</small>
+														</div>
+														{(["reject", "accept"] as const).map((decision) => (
+															<button
+																key={decision}
+																className={decision === "accept" ? "primary" : "danger"}
+																onClick={() =>
+																	run(async () => {
+																		await apiFetch(
+																			"/api/v1/friends/requests/" + r.friendship_id + "/" + decision,
+																			{ method: "POST" },
+																		);
+																		await refreshWorkspace();
+																	})
+																}
+															>
+																{decision === "accept" ? "同意" : "拒绝"}
+															</button>
+														))}
+													</div>
+												))}
+											</div>
+										</>
+									)}
+									<h3>好友 · {friends.length}</h3>
+									<div className="list">
+										{!friends.length && <p className="empty">暂无好友</p>}
+										{friends.map((f) => (
+											<button className="row" key={f.friendship_id} onClick={() => startChat(f.user.user_id)}>
+												<Avatar name={f.user.display_name || f.user.handle || ""} size={38} />
+												<span className="identity">
+													<strong>{f.user.display_name || f.user.handle}</strong>
+													<small>@{f.user.handle}</small>
+												</span>
+												<Icon name="chats" />
+											</button>
+										))}
+									</div>
+									{outgoing.length > 0 && (
+										<>
+											<h3>已发送申请</h3>
+											<div className="list">
+												{outgoing.map((f) => (
+													<div className="row" key={f.friendship_id}>
+														<Avatar name={f.user.display_name || f.user.handle || ""} size={34} />
+														<strong>{f.user.display_name || f.user.handle}</strong>
+														<small>等待通过</small>
+													</div>
+												))}
+											</div>
+										</>
+									)}
+								</>
+							)}
+							{tab === "agents" && (
+								<>
+									{pending.length > 0 && (
+										<>
+											<h3>待审批</h3>
+											{pending.map(grantCard)}
+										</>
+									)}
+									<h3>我的 Agent · {agents.length}</h3>
+									<div className="list">
+										{!agents.length && <p className="empty">暂无 Agent</p>}
+										{agents.map((a) => (
+											<div className="row agentRow" key={a.agent_id}>
+												<Avatar kind="agent" name={a.name} />
+												<div className="identity">
+													<strong>{a.name}</strong>
+													<small>
+														<i className={a.online && a.status === "active" ? "online" : ""} />
+														{a.status === "paused" ? "已暂停" : a.online ? "在线" : "离线"} ·{" "}
+														{a.transport_type === "local_harness" ? "本机 Harness" : "A2A"}
+													</small>
+												</div>
+												<div className="actions">
+													<button
+														onClick={() => startChat(a.agent_id, true)}
+														disabled={a.status === "paused"}
+													>
+														对话
+													</button>
+													<button
+														onClick={() =>
+															run(async () => {
+																const res = await apiFetch<{ link: { url: string } }>(
+																	"/api/v1/agents/" + a.agent_id + "/share-links",
+																	{
+																		body: {
+																			auto_approve: a.access_mode === "share_link_auto",
+																			daily_requests: a.default_quota?.daily_requests ?? 20,
+																			...a.default_quota,
+																			max_claims: 20,
+																			expires_in_hours: 168,
+																		},
+																	},
+																);
+																setCopied(false);
+																setLastShareUrl(res.link.url);
+															})
+														}
+													>
+														生成分享链接
+													</button>
+													<button onClick={() => setEditing(a)}>权限与额度</button>
+													{a.transport_type === "a2a" && (
+														<button
+															className="danger"
+															onClick={() =>
+																run(async () => {
+																	if (!window.confirm("确认删除远端 Agent「" + a.name + "」？")) return;
+																	await apiFetch("/api/v1/agents/" + a.agent_id, { method: "DELETE" });
+																	await refreshWorkspace();
+																})
+															}
+														>
+															删除
+														</button>
+													)}
+												</div>
+											</div>
+										))}
+									</div>
+									{shared.length > 0 && (
+										<>
+											<h3>好友分享 · {shared.length}</h3>
+											<div className="list">
+												{shared.map((g) => (
+													<button
+														className="row"
+														key={g.grant_id}
+														onClick={() => startChat(g.agent_id, true)}
+													>
+														<Avatar kind="agent" name={g.agent_name} />
+														<span className="identity">
+															<strong>{g.agent_name}</strong>
+															<small>@{g.agent_slug}</small>
+														</span>
+														<Icon name="chats" />
+													</button>
+												))}
+											</div>
+										</>
+									)}
+									{incomingGrants.some((g) => g.status !== "pending") && (
+										<>
+											<h3>使用授权</h3>
+											<div className="list">
+												{incomingGrants
+													.filter((g) => g.status !== "pending")
+													.map((g) => (
+														<div className="row" key={g.grant_id}>
+															<Avatar name={g.grantee_display_name || g.grantee_handle || "用户"} size={34} />
+															<div className="identity">
+																<strong>{g.grantee_display_name || g.grantee_handle}</strong>
+																<small>
+																	{g.agent_name} · {grantLabels[g.status] || g.status}
+																</small>
+															</div>
+															{g.status === "active" && (
+																<button
+																	className="danger"
+																	onClick={() =>
+																		run(async () => {
+																			await apiFetch("/api/v1/grants/" + g.grant_id + "/revoke", {
+																				method: "POST",
+																			});
+																			await refreshWorkspace();
+																		})
+																	}
+																>
+																	撤销
+																</button>
+															)}
+														</div>
+													))}
+											</div>
+										</>
+									)}
+								</>
+							)}
+						</div>
 					</div>
-				)}
-			</section>
+				</main>
+			)}
 		</div>
 	);
 }
-
-const styles: Record<string, React.CSSProperties> = {
-	authWrap: {
-		minHeight: "100vh",
-		display: "flex",
-		flexDirection: "column",
-		alignItems: "center",
-		justifyContent: "center",
-		background: "#f8fafc",
-		fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif",
-		padding: 16,
-	},
-	previewBanner: {
-		width: "100%",
-		maxWidth: 380,
-		background: "#fff",
-		borderRadius: 14,
-		padding: 16,
-		marginBottom: 14,
-		border: "1px solid #e2e8f0",
-	},
-	authCard: {
-		width: "100%",
-		maxWidth: 380,
-		background: "#fff",
-		borderRadius: 16,
-		padding: 28,
-		boxShadow: "0 10px 30px rgba(15,23,42,.08)",
-	},
-	shell: {
-		display: "flex",
-		height: "100vh",
-		fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Display', sans-serif",
-		color: "#0f172a",
-	},
-	sidebar: {
-		width: 300,
-		borderRight: "1px solid #e2e8f0",
-		display: "flex",
-		flexDirection: "column",
-		background: "#fff",
-	},
-	sideHeader: {
-		padding: 14,
-		borderBottom: "1px solid #e2e8f0",
-		display: "flex",
-		justifyContent: "space-between",
-		alignItems: "center",
-	},
-	tabs: { display: "flex", padding: 8, gap: 6, borderBottom: "1px solid #e2e8f0" },
-	tabBtn: { flex: 1, padding: "6px 0", border: "none", borderRadius: 8, cursor: "pointer" },
-	sideList: { flex: 1, overflowY: "auto" },
-	listRow: {
-		padding: "10px 12px",
-		borderBottom: "1px solid #f1f5f9",
-		display: "flex",
-		justifyContent: "space-between",
-		alignItems: "center",
-		cursor: "pointer",
-	},
-	main: { flex: 1, display: "flex", flexDirection: "column", background: "#fff" },
-	chatHeader: { padding: 14, borderBottom: "1px solid #e2e8f0" },
-	msgList: {
-		flex: 1,
-		overflowY: "auto",
-		padding: 16,
-		display: "flex",
-		flexDirection: "column",
-		gap: 10,
-	},
-	composer: { display: "flex", gap: 8, padding: 12, borderTop: "1px solid #e2e8f0" },
-	input: {
-		width: "100%",
-		boxSizing: "border-box",
-		padding: "9px 12px",
-		borderRadius: 10,
-		border: "1px solid #cbd5e1",
-		marginBottom: 10,
-		fontSize: 14,
-	},
-	primaryBtn: {
-		padding: "9px 16px",
-		borderRadius: 10,
-		border: "none",
-		background: "#2465fa",
-		color: "#fff",
-		fontWeight: 600,
-		cursor: "pointer",
-	},
-	smallBtn: {
-		padding: "5px 10px",
-		borderRadius: 8,
-		border: "1px solid #cbd5e1",
-		background: "#fff",
-		cursor: "pointer",
-		fontSize: 12,
-	},
-};
