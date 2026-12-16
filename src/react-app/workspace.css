@@ -130,6 +130,7 @@ button.primary:hover:not(:disabled),
 .send:hover:not(:disabled) {
 	background: var(--accent);
 }
+.menuList button.danger,
 button.danger {
 	color: #c72c36;
 }

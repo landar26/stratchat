@@ -139,6 +139,7 @@ conversationRoutes.get("/", async (c) => {
 		: [];
 	const agentMap = new Map(agentRows.map((a) => [a.agentId, a]));
 	const myReadMap = new Map(memberships.map((m) => [m.conversationId, m.lastReadSeq]));
+	const hiddenThrough = new Map(memberships.map((m) => [m.conversationId, m.hiddenThroughSeq ?? -1]));
 
 	return c.json({
 		conversations: convRows.map((conv) => ({
@@ -153,12 +154,20 @@ conversationRoutes.get("/", async (c) => {
 						)?.displayName ?? conv.title)
 					: conv.title,
 			latest_seq: conv.latestSeq,
+			is_hidden: (hiddenThrough.get(conv.conversationId) ?? -1) >= conv.latestSeq,
 			last_preview: conv.lastPreview,
 			last_sender_id: conv.lastSenderId,
 			unread_count:
 				conv.lastSenderId === auth.userId
 					? 0
-					: Math.max(0, conv.latestSeq - (myReadMap.get(conv.conversationId) ?? 0)),
+					: Math.max(
+							0,
+							conv.latestSeq -
+								Math.max(
+									myReadMap.get(conv.conversationId) ?? 0,
+									hiddenThrough.get(conv.conversationId) ?? -1,
+								),
+						),
 			avatar_url: conv.avatarUrl,
 			created_by: conv.createdBy,
 			created_at: conv.createdAt,
@@ -179,6 +188,35 @@ conversationRoutes.get("/", async (c) => {
 				}),
 		})),
 	});
+});
+
+const visibilitySchema = z.discriminatedUnion("hidden", [
+	z.object({ hidden: z.literal(true), through_seq: z.number().int().nonnegative().safe() }),
+	z.object({ hidden: z.literal(false) }),
+]);
+
+conversationRoutes.post("/:conversationId/visibility", zValidator("json", visibilitySchema), async (c) => {
+	const { userId } = getAuth(c);
+	const id = c.req.param("conversationId");
+	const change = c.req.valid("json");
+	await assertMember(c.get("db"), id, userId);
+	const through = change.hidden ? change.through_seq : null;
+	// Never hide a message that arrived while the confirmation was open.
+	const result = await c.env.DB.prepare(
+		`UPDATE conversation_members SET hidden_through_seq = ?
+		 WHERE conversation_id = ? AND principal_id = ? AND principal_type = 'user'
+		   AND (? IS NULL OR ? = (SELECT latest_seq FROM conversations WHERE conversation_id = ?))`,
+	)
+		.bind(through, id, userId, through, through, id)
+		.run();
+	if (!result.meta.changes) {
+		throw new HTTPException(409, { message: "会话有新消息，请查看后重新操作" });
+	}
+	const inbox = c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(userId));
+	c.executionCtx.waitUntil(
+		inbox.pushEvent("conversation.visibility", { conversation_id: id }).catch(() => {}),
+	);
+	return c.json({ conversation_id: id, is_hidden: change.hidden });
 });
 
 conversationRoutes.post("/dm", zValidator("json", createDmSchema), async (c) => {

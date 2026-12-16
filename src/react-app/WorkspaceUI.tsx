@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 const paths = {
+	trash: "M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7",
 	chats:
 		"M21 11.5c0 4.6-4 8-9 8-1.3 0-2.6-.2-3.7-.6L3 21l1.3-5C3.5 14.8 3 13.2 3 11.5c0-4.6 4-8 9-8s9 3.4 9 8Z",
 	friends:

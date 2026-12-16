@@ -78,6 +78,7 @@ export const conversationMembers = sqliteTable(
 		role: text("role").notNull().default("member"), // owner | admin | member
 		joinedAt: integer("joined_at").notNull(),
 		lastReadSeq: integer("last_read_seq").notNull().default(0),
+		hiddenThroughSeq: integer("hidden_through_seq"),
 	},
 	(t) => [primaryKey({ columns: [t.conversationId, t.principalId] })],
 );
