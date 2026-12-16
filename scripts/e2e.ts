@@ -341,6 +341,55 @@ async function main() {
 		assert.equal(chat.unread_count, 0);
 	});
 
+	await test("Remove a conversation only for me, restore it, and resurface on new messages", async () => {
+		const token = alice.access_token;
+		const group = await api<{ conversation_id: string }>("/api/v1/conversations/groups", {
+			token,
+			body: { title: "Visibility", member_user_ids: [bob.user.user_id] },
+		});
+		assert.equal(group.status, 201);
+		const id = group.data.conversation_id;
+		const path = `/api/v1/conversations/${id}`;
+		const toggle = (hidden: boolean, through_seq?: number) =>
+			api(path + "/visibility", { token, body: { hidden, through_seq } });
+		const get = async (token: string) => {
+			const list = await api<{
+				conversations: Array<{ conversation_id: string; is_hidden: boolean; unread_count: number }>;
+			}>("/api/v1/conversations", { token });
+			const item = list.data.conversations.find((c) => c.conversation_id === id);
+			assert.ok(item);
+			return item;
+		};
+		const send = (n: number) =>
+			api(path + "/messages", {
+				token: bob.access_token,
+				body: { content: "hello " + n, client_msg_id: `hide_${suffix}_${n}` },
+			});
+		const inbox = await openWs("/api/v1/inbox/ws", token);
+		try {
+			const event = waitForEvent<{ conversation_id: string }>(inbox, "conversation.visibility");
+			assert.equal((await toggle(true, 0)).status, 200);
+			assert.equal((await event).payload.conversation_id, id);
+			assert.equal((await get(token)).is_hidden, true);
+			assert.equal((await get(bob.access_token)).is_hidden, false);
+			assert.equal((await toggle(false)).status, 200);
+			assert.equal((await get(token)).is_hidden, false);
+			assert.equal((await send(1)).status, 201);
+			assert.equal((await toggle(true, 0)).status, 409);
+			assert.equal((await toggle(true, 1)).status, 200);
+			assert.equal((await get(token)).unread_count, 0);
+			const history = await api<{ messages: unknown[] }>(path + "/messages", { token });
+			assert.equal(history.data.messages.length, 1);
+			assert.equal((await send(2)).status, 201);
+			const visible = await get(token);
+			assert.equal(visible.is_hidden, false);
+			assert.equal(visible.unread_count, 1);
+			assert.equal((await toggle(true, 1)).status, 409);
+		} finally {
+			inbox.close();
+		}
+	});
+
 	await test("R2 direct transfer, attachment delivery and private download", async () => {
 		const token = alice.access_token;
 		const payload = "StratChat test";

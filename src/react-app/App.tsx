@@ -37,6 +37,7 @@ interface User {
 }
 
 interface Conversation {
+	is_hidden?: boolean;
 	updated_at: number;
 	latest_seq: number;
 	last_read_seq: number;
@@ -458,6 +459,8 @@ export function App() {
 	};
 	const [reply, setReply] = useState<Message | null>(null);
 	const composer = useRef<HTMLTextAreaElement>(null);
+	const [removal, setRemoval] = useState<Conversation | null>(null);
+	const [removing, setRemoving] = useState(false);
 	const [profile, setProfile] = useState<PublicAgentPreview | null>(null);
 	const [conversationTasks, setConversationTasks] = useState(false);
 	const [found, setFound] = useState<User[] | null>(null);
@@ -520,6 +523,9 @@ export function App() {
 		]);
 		setTasks(tRes.tasks);
 		setConversations(cRes.conversations);
+		setActiveConvId((current) =>
+			cRes.conversations.some((c) => c.conversation_id === current && c.is_hidden) ? null : current,
+		);
 		setFriends(fRes.friends);
 		setOutgoing(fRes.outgoing);
 		setIncomingFriends(fRes.incoming);
@@ -837,7 +843,7 @@ export function App() {
 				setPublicAgent(null);
 				await refreshWorkspace();
 				setTab("chats");
-				setActiveConvId(dm.conversation_id);
+				selectChat(dm.conversation_id);
 			} else {
 				alert("使用申请已提交，等待 Agent 主人审批。");
 			}
@@ -944,15 +950,16 @@ export function App() {
 		["settings", "设置", 0],
 	] as const;
 	const query = search.trim().toLowerCase();
-	const results = conversations.filter(
-		(c) =>
-			chatTitle(c, user.user_id).toLowerCase().includes(query) ||
-			c.members.some(
-				(m) =>
-					m.principal_id !== user.user_id &&
-					(m.handle?.toLowerCase().includes(query.replace(/^@/, "")) ||
-						m.display_name?.toLowerCase().includes(query)),
-			),
+	const results = conversations.filter((c) =>
+		!query
+			? !c.is_hidden
+			: chatTitle(c, user.user_id).toLowerCase().includes(query) ||
+				c.members.some(
+					(m) =>
+						m.principal_id !== user.user_id &&
+						(m.handle?.toLowerCase().includes(query.replace(/^@/, "")) ||
+							m.display_name?.toLowerCase().includes(query)),
+				),
 	);
 	const directPeers = new Set(
 		conversations.filter((c) => c.type !== "group").flatMap((c) => c.members.map((m) => m.principal_id)),
@@ -985,10 +992,34 @@ export function App() {
 		setPublicAgent(null);
 	};
 	const selectChat = (id: string) => {
-		closePublic();
-		setTab("chats");
-		setActiveConvId(id);
+		const show = () => {
+			closePublic();
+			setTab("chats");
+			setActiveConvId(id);
+		};
+		if (conversations.some((c) => c.conversation_id === id && c.is_hidden)) {
+			run(async () => {
+				await apiFetch("/api/v1/conversations/" + id + "/visibility", { body: { hidden: false } });
+				await refreshWorkspace();
+				setSearch("");
+				show();
+			});
+		} else show();
 	};
+	const removeChat = (chat: Conversation) =>
+		run(async () => {
+			setRemoving(true);
+			try {
+				await apiFetch("/api/v1/conversations/" + chat.conversation_id + "/visibility", {
+					body: { hidden: true, through_seq: chat.latest_seq },
+				});
+				setSearch("");
+			} finally {
+				setRemoving(false);
+				setRemoval(null);
+				await refreshWorkspace();
+			}
+		});
 	const startChat = (id: string, agent = false, newThread = false) =>
 		run(async () => {
 			const dm = await apiFetch<{ conversation_id: string }>(
@@ -1022,6 +1053,28 @@ export function App() {
 
 	return (
 		<div className={"workspace" + (activeConv || publicAgent ? " selected" : "")}>
+			{removal && (
+				<Sheet
+					title="删除会话？"
+					busy={removing}
+					close={() => setRemoval(null)}
+					footer={
+						<>
+							<button disabled={removing} onClick={() => setRemoval(null)}>
+								取消
+							</button>
+							<button className="danger" disabled={removing} onClick={() => removeChat(removal)}>
+								删除会话
+							</button>
+						</>
+					}
+				>
+					<p>
+						仅从你的消息列表移除「{chatTitle(removal, user.user_id)}
+						」，保留聊天记录。收到新消息或搜索并打开后，会话会重新出现。
+					</p>
+				</Sheet>
+			)}
 			{!group && !task && !adding && !editing && !conversationTasks && !lastShareUrl && notice}
 			{profile && (
 				<Sheet title="Agent 详情" close={() => setProfile(null)}>
@@ -1185,7 +1238,7 @@ export function App() {
 									onClick={() => {
 										setConversationTasks(false);
 										setTab("chats");
-										setActiveConvId(task.conversation_id);
+										selectChat(task.conversation_id);
 										setTask(null);
 									}}
 								>
@@ -1442,6 +1495,12 @@ export function App() {
 										key={c.conversation_id}
 										aria-current={activeConvId === c.conversation_id && !publicAgent ? "true" : undefined}
 										onClick={() => selectChat(c.conversation_id)}
+										onContextMenu={(e) => {
+											if (!c.is_hidden) {
+												e.preventDefault();
+												setRemoval(c);
+											}
+										}}
 									>
 										<Avatar name={label} kind={c.type} />
 										<span className="identity">
@@ -1452,6 +1511,7 @@ export function App() {
 											</span>
 											<span className="line">
 												<small>
+													{c.is_hidden && "已移除 · "}
 													{sender ? sender + "：" : ""}
 													{c.last_preview || "暂无消息"}
 												</small>
@@ -1560,6 +1620,10 @@ export function App() {
 										<button onClick={() => run(() => history(activeConv.conversation_id))}>
 											<Icon name="refresh" />
 											重新同步
+										</button>
+										<button className="danger" onClick={() => setRemoval(activeConv)}>
+											<Icon name="trash" />
+											删除会话
 										</button>
 									</Menu>
 								</header>
