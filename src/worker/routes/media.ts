@@ -1,7 +1,6 @@
-import { zValidator } from "@hono/zod-validator";
+import { ApiError, validateBody } from "../lib/errors";
 import { AwsV4Signer } from "aws4fetch";
 import { Hono } from "hono";
-import { HTTPException } from "hono/http-exception";
 import { jwtVerify, SignJWT } from "jose";
 import { z } from "zod";
 import type { AppEnv, Env } from "../env";
@@ -12,15 +11,9 @@ export const mediaRoutes = new Hono<AppEnv>();
 const maximum = 50 * 1024 * 1024;
 const secret = (env: Env) => new TextEncoder().encode("media/" + env.SESSION_SECRET);
 
-export async function mediaURL(
-	env: Env,
-	origin: string,
-	key: string,
-	method: "PUT" | "GET",
-	size?: number,
-) {
+export async function mediaURL(env: Env, origin: string, key: string, method: "PUT" | "GET", size?: number) {
 	if (method === "PUT" && (!size || size < 1 || size > maximum || !Number.isSafeInteger(size)))
-		throw new HTTPException(413, { message: "文件大小须在 1 字节到 50 MB 之间" });
+		throw new ApiError(413, "invalid_size");
 	if (env.R2_ACCOUNT_ID && env.R2_ACCESS_KEY_ID && env.R2_SECRET_ACCESS_KEY) {
 		const url = new URL(
 			`https://${env.R2_ACCOUNT_ID}.r2.cloudflarestorage.com/${env.R2_BUCKET || "stratchat-media"}/${key}`,
@@ -40,7 +33,7 @@ export async function mediaURL(
 		}).sign();
 		return signed.url.toString();
 	}
-	if (env.DEV_EXPOSE_OTP !== "1") throw new HTTPException(503, { message: "尚未配置 R2 直传凭据" });
+	if (env.DEV_EXPOSE_OTP !== "1") throw new ApiError(503, "internal_error");
 	const ticket = await new SignJWT({ key, method, size })
 		.setProtectedHeader({ alg: "HS256" })
 		.setAudience("media")
@@ -51,18 +44,17 @@ export async function mediaURL(
 
 async function member(env: Env, cid: string, uid: string) {
 	const allowed = await env.DB.prepare(
-		"SELECT 1 FROM conversation_members WHERE conversation_id=? AND principal_id=? AND principal_type='user'",
+		"SELECT 1 FROM conversation_members WHERE conversation_id=? AND user_id=?",
 	)
 		.bind(cid, uid)
 		.first();
-	if (!allowed) throw new HTTPException(403, { message: "无此会话的访问权限" });
+	if (!allowed) throw new ApiError(403, "forbidden");
 }
 
 mediaRoutes.post(
 	"/upload",
 	requireUser,
-	zValidator(
-		"json",
+	validateBody(
 		z.object({
 			conversation_id: z.string().regex(/^cnv_[a-zA-Z0-9_-]+$/),
 			name: z.string().min(1).max(255),
@@ -83,30 +75,20 @@ mediaRoutes.post(
 mediaRoutes.post(
 	"/download",
 	requireUser,
-	zValidator(
-		"json",
+	validateBody(
 		z.object({
 			key: z
 				.string()
-				.regex(/^(chat|artifacts)\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+(\/[a-zA-Z0-9_.-]+)?$/)
+				.regex(/^chat\/[a-zA-Z0-9_-]+\/[a-zA-Z0-9_.-]+(\/[a-zA-Z0-9_.-]+)?$/)
 				.max(512),
 		}),
 	),
 	async (c) => {
 		const { key } = c.req.valid("json");
-		const [kind, id] = key.split("/");
+		const [, id] = key.split("/");
 		const { userId } = getAuth(c);
-		if (kind === "chat") await member(c.env, id, userId);
-		else {
-			const allowed = await c.env.DB.prepare(
-				`SELECT 1 FROM agent_tasks t JOIN agents a ON t.agent_id=a.agent_id
-			WHERE t.task_id=? AND (t.caller_user_id=? OR a.owner_user_id=?)`,
-			)
-				.bind(id, userId, userId)
-				.first();
-			if (!allowed) throw new HTTPException(403, { message: "无权读取此任务产物" });
-		}
-		if (!(await c.env.MEDIA.head(key))) throw new HTTPException(404, { message: "文件不存在" });
+		await member(c.env, id, userId);
+		if (!(await c.env.MEDIA.head(key))) throw new ApiError(404, "file_missing");
 		return c.json({ url: await mediaURL(c.env, new URL(c.req.url).origin, key, "GET") });
 	},
 );
@@ -120,10 +102,10 @@ mediaRoutes.on(["GET", "PUT"], "/local", async (c) => {
 	}).catch(() => null);
 	const data = signed?.payload;
 	if (!data || typeof data.key !== "string" || data.method !== c.req.method)
-		return c.json({ error: "invalid_ticket" }, 403);
+		throw new ApiError(403, "forbidden");
 	if (data.method === "PUT") {
 		if (!c.req.raw.body || Number(c.req.header("content-length")) !== data.size)
-			return c.json({ error: "invalid_length" }, 400);
+			throw new ApiError(400, "invalid_size");
 		await c.env.MEDIA.put(data.key, c.req.raw.body);
 		return c.json({ ok: true });
 	}
@@ -133,6 +115,21 @@ mediaRoutes.on(["GET", "PUT"], "/local", async (c) => {
 		headers: {
 			"content-type": "application/octet-stream",
 			"content-disposition": "attachment",
+			"x-content-type-options": "nosniff",
+		},
+	});
+});
+
+// A new random URL on each change allows clients to cache the thumbnail.
+mediaRoutes.get("/avatars/:file", async (c) => {
+	const file = c.req.param("file");
+	if (!/^[a-zA-Z0-9_-]{32}\.jpg$/.test(file)) return c.notFound();
+	const image = await c.env.MEDIA.get("avatars/" + file);
+	if (!image) return c.notFound();
+	return new Response(image.body, {
+		headers: {
+			"content-type": "image/jpeg",
+			"cache-control": "private, max-age=3600",
 			"x-content-type-options": "nosniff",
 		},
 	});

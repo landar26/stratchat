@@ -1,6 +1,6 @@
 {
 	"name": "stratchat",
-	"description": "Cross-platform IM for humans and personal/A2A Agents powered by Cloudflare Workers, Hono, Drizzle, PartyServer, and Durable Objects.",
+	"description": "Cross-platform IM powered by Cloudflare Workers, Hono, Drizzle, PartyServer, and Durable Objects.",
 	"private": true,
 	"type": "module",
 	"scripts": {
@@ -17,6 +17,7 @@
 		"secrets:check": "./scripts/secrets.sh check",
 		"secrets:push": "./scripts/secrets.sh push",
 		"deploy": "./scripts/deploy.sh",
+		"test": "node --experimental-strip-types --test scripts/router.test.ts && npm run build && bash scripts/test-local.sh",
 		"e2e": "node --experimental-strip-types scripts/e2e.ts"
 	},
 	"dependencies": {

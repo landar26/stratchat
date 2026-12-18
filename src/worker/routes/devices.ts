@@ -1,4 +1,4 @@
-import { zValidator } from "@hono/zod-validator";
+import { validateBody } from "../lib/errors";
 import { eq } from "drizzle-orm";
 import { Hono } from "hono";
 import { z } from "zod";
@@ -9,12 +9,13 @@ import { getAuth, requireUser } from "../lib/auth";
 export const deviceRoutes = new Hono<AppEnv>();
 
 const apnsSchema = z.object({
+	language: z.enum(["zh-Hans", "zh-Hant", "en"]).default("en"),
 	apns_token: z.string().trim().min(16).max(256),
 	apns_env: z.enum(["production", "sandbox"]).default("production"),
 	device_name: z.string().trim().max(80).optional(),
 });
 
-deviceRoutes.put("/apns", requireUser, zValidator("json", apnsSchema), async (c) => {
+deviceRoutes.put("/apns", requireUser, validateBody(apnsSchema), async (c) => {
 	const auth = getAuth(c);
 	const body = c.req.valid("json");
 	const db = c.get("db");
@@ -24,6 +25,7 @@ deviceRoutes.put("/apns", requireUser, zValidator("json", apnsSchema), async (c)
 		.set({
 			apnsToken: body.apns_token,
 			apnsEnv: body.apns_env,
+			language: body.language,
 			...(body.device_name ? { deviceName: body.device_name } : {}),
 			lastSeen: Date.now(),
 		})

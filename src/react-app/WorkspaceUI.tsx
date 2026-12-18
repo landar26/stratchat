@@ -1,3 +1,4 @@
+import { t, locale } from "./i18n";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 
 const paths = {
@@ -6,9 +7,6 @@ const paths = {
 		"M21 11.5c0 4.6-4 8-9 8-1.3 0-2.6-.2-3.7-.6L3 21l1.3-5C3.5 14.8 3 13.2 3 11.5c0-4.6 4-8 9-8s9 3.4 9 8Z",
 	friends:
 		"M15 21v-1.5c0-3.2-2.8-5.5-6.5-5.5S2 16.3 2 19.5V21ZM12 7.5A3.5 3.5 0 1 1 5 7.5a3.5 3.5 0 0 1 7 0Zm4-3a3.5 3.5 0 0 1 0 6.7m1.5 3c2.8.6 4.5 2.7 4.5 5.3V21h-4",
-	agents:
-		"M7 5h10q2 0 2 2v10q0 2-2 2H7q-2 0-2-2V7q0-2 2-2ZM9 9h6v6H9zM9 2v3m6-3v3M9 19v3m6-3v3M2 9h3m-3 6h3m14-6h3m-3 6h3",
-	tasks: "M3 6l1.8 1.8L8 4m3 2h10M3 13l1.8 1.8L8 11m3 2h10M4 20h2m5 0h10",
 	settings:
 		"M10 2h4l.7 2.6 2.4 1.3 2.6-.6 2 3.4-1.9 2v2.6l1.9 2-2 3.4-2.6-.6-2.4 1.3L14 22h-4l-.7-2.6-2.4-1.3-2.6.6-2-3.4 1.9-2v-2.6l-1.9-2 2-3.4 2.6.6 2.4-1.3ZM15.5 12a3.5 3.5 0 1 1-7 0 3.5 3.5 0 1 1 7 0Z",
 	search: "M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0Zm-2 5 6 6",
@@ -45,26 +43,29 @@ export function Icon({ name, size = 19 }: { name: IconName; size?: number }) {
 	);
 }
 
-export function Avatar({ name, kind, size = 42 }: { name: string; kind?: string; size?: number }) {
-	const agent = kind === "agent" || kind === "dm_agent";
+export function Avatar({
+	name,
+	src,
+	kind,
+	size = 42,
+}: {
+	name: string;
+	src?: string | null;
+	kind?: string;
+	size?: number;
+}) {
+	const [failed, setFailed] = useState<string>();
+	if (src && src !== failed && kind !== "group")
+		return (
+			<img src={src} alt="" className="avatar" width={size} height={size} onError={() => setFailed(src)} />
+		);
 	return (
 		<span
 			aria-hidden="true"
-			className={"avatar " + (agent ? "agent" : kind === "group" ? "group" : "")}
+			className={"avatar " + (kind === "group" ? "group" : "")}
 			style={{ width: size, height: size, fontSize: size * 0.42 }}
 		>
-			{agent ? (
-				<svg viewBox="0 0 44 44" width={size} height={size} fill="currentColor">
-					<circle cx="22" cy="8" r="2.6" />
-					<rect x="20.6" y="8" width="2.8" height="7" />
-					<rect x="5" y="19" width="34" height="8" rx="3" />
-					<rect x="8" y="13" width="28" height="20" rx="6" />
-					<rect x="12" y="18" width="20" height="10" rx="5" fill="white" />
-					<circle cx="17.5" cy="23" r="2" />
-					<circle cx="26.5" cy="23" r="2" />
-					<rect x="12.5" y="35" width="19" height="3" rx="1.5" />
-				</svg>
-			) : kind === "group" ? (
+			{kind === "group" ? (
 				<Icon name="friends" size={size * 0.59} />
 			) : (
 				Array.from(name.replace(/^@/, ""))[0]?.toUpperCase()
@@ -81,20 +82,15 @@ export function chatTime(timestamp: number) {
 	const date = new Date(timestamp);
 	const today = new Date();
 	if (date.toDateString() === today.toDateString())
-		return date.toLocaleTimeString("zh-CN", { hour: "2-digit", minute: "2-digit", hour12: false });
+		return date.toLocaleTimeString(locale(), {
+			hour: "2-digit",
+			minute: "2-digit",
+			hour12: false,
+		});
 	today.setDate(today.getDate() - 1);
 	return date.toDateString() === today.toDateString()
-		? "昨天"
-		: date.toLocaleDateString("zh-CN", { month: "2-digit", day: "2-digit" });
-}
-
-export function TaskIcon({ status }: { status: string }) {
-	const busy = ["working", "submitted", "queued"].includes(status);
-	return (
-		<span className={"taskIcon " + (busy ? "busy" : status)} aria-hidden="true">
-			{!busy && <Icon name={status === "completed" ? "check" : "alert"} size={16} />}
-		</span>
-	);
+		? t("昨天")
+		: date.toLocaleDateString(locale(), { month: "2-digit", day: "2-digit" });
 }
 
 export function Sheet({
@@ -131,7 +127,7 @@ export function Sheet({
 		>
 			<header>
 				<h2 id={id}>{title}</h2>
-				<button className="icon" type="button" aria-label="关闭" disabled={busy} onClick={close}>
+				<button className="icon" type="button" aria-label={t("关闭")} disabled={busy} onClick={close}>
 					<Icon name="close" />
 				</button>
 			</header>
@@ -139,7 +135,7 @@ export function Sheet({
 			<footer>
 				{footer ?? (
 					<button className="primary" onClick={close}>
-						完成
+						{t("完成")}
 					</button>
 				)}
 			</footer>
@@ -218,7 +214,7 @@ export function Inbox({ children }: { children: ReactNode }) {
 			<div
 				className="divider"
 				role="separator"
-				aria-label="会话列表宽度"
+				aria-label={t("会话列表宽度")}
 				aria-orientation="vertical"
 				aria-valuemin={245}
 				aria-valuemax={400}

@@ -1,6 +1,6 @@
+import { ApiError } from "./errors";
 import { and, eq, isNull } from "drizzle-orm";
 import type { Context, Next } from "hono";
-import { HTTPException } from "hono/http-exception";
 import { sessions } from "../db/schema";
 import type { AppEnv, AuthContext } from "../env";
 import { extractBearer, verifyAccessToken } from "./tokens";
@@ -12,7 +12,7 @@ export async function requireUser(
 	const raw = extractBearer(c.req.raw);
 	const claims = await verifyAccessToken(c.env.SESSION_SECRET, raw);
 	if (!claims) {
-		throw new HTTPException(401, { message: "Unauthorized or expired token." });
+		throw new ApiError(401, "unauthorized");
 	}
 
 	const db = c.get("db");
@@ -34,7 +34,7 @@ export async function requireUser(
 		.get();
 
 	if (!session || session.expiresAt < Date.now()) {
-		throw new HTTPException(401, { message: "Session revoked or expired." });
+		throw new ApiError(401, "unauthorized");
 	}
 
 	const auth: AuthContext = {
@@ -49,7 +49,7 @@ export async function requireUser(
 export function getAuth(c: Context<AppEnv>): AuthContext {
 	const auth = c.get("auth");
 	if (!auth) {
-		throw new HTTPException(401, { message: "Unauthorized." });
+		throw new ApiError(401, "unauthorized");
 	}
 	return auth;
 }

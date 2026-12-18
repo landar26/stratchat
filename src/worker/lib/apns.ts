@@ -1,9 +1,11 @@
 import { importPKCS8, SignJWT } from "jose";
 import type { Env } from "../env";
+import { IOS_BUNDLE_ID, MAC_BUNDLE_ID } from "./apple";
 
 export interface ApnsPushPayload {
-	title: string;
-	body: string;
+	kind: "friend" | "message";
+	title?: string;
+	body?: string;
 	category?: string;
 	threadId?: string;
 	data?: Record<string, string>;
@@ -45,14 +47,13 @@ export async function sendApnsPushToUser(
 	userId: string,
 	payload: ApnsPushPayload,
 ): Promise<{ sent: number; skipped: boolean }> {
-	const bundleId = env.APNS_BUNDLE_ID?.trim();
 	const jwt = await getApnsJwt(env).catch(() => null);
-	if (!jwt || (!bundleId && !env.APNS_MAC_BUNDLE_ID)) {
+	if (!jwt) {
 		return { sent: 0, skipped: true };
 	}
 
 	const { results } = await env.DB.prepare(
-		`SELECT session_id, platform, apns_token, apns_env
+		`SELECT session_id, platform, apns_token, apns_env, language
 		 FROM sessions
 		 WHERE user_id = ? AND revoked_at IS NULL AND apns_token IS NOT NULL AND expires_at > ?`,
 	)
@@ -62,6 +63,7 @@ export async function sendApnsPushToUser(
 			platform: string;
 			apns_token: string;
 			apns_env: string | null;
+			language: "zh-Hans" | "zh-Hant" | "en";
 		}>();
 
 	if (results.length === 0) {
@@ -70,22 +72,30 @@ export async function sendApnsPushToUser(
 
 	const inbox = env.USER_INBOX.get(env.USER_INBOX.idFromName(userId));
 	const foreground = new Set(await inbox.foregroundSessions().catch(() => []));
-	const body = JSON.stringify({
-		aps: {
-			alert: { title: payload.title, body: payload.body },
-			sound: "default",
-			...(payload.category ? { category: payload.category } : {}),
-			...(payload.threadId ? { "thread-id": payload.threadId } : {}),
-		},
-		...(payload.data ?? {}),
-	});
-
+	const notification = (language: "zh-Hans" | "zh-Hant" | "en") => {
+		const [message, friend, prompt] = {
+			"zh-Hans": ["收到新消息", "收到新的好友申请", "打开 StratChat 查看好友申请"],
+			"zh-Hant": ["收到新訊息", "收到新的交友邀請", "開啟 StratChat 查看交友邀請"],
+			en: ["New message", "New friend request", "Open StratChat to review the request."],
+		}[language];
+		return JSON.stringify({
+			aps: {
+				alert: {
+					title: payload.title ?? (payload.kind === "friend" ? friend : message),
+					body: payload.body ?? prompt,
+				},
+				sound: "default",
+				...(payload.category ? { category: payload.category } : {}),
+				...(payload.threadId ? { "thread-id": payload.threadId } : {}),
+			},
+			...(payload.data ?? {}),
+		});
+	};
 	let sent = 0;
 	await Promise.allSettled(
 		results.map(async (row) => {
 			if (foreground.has(row.session_id)) return;
-			const topic = row.platform === "macos" ? env.APNS_MAC_BUNDLE_ID : bundleId;
-			if (!topic) return;
+			const topic = row.platform === "macos" ? MAC_BUNDLE_ID : IOS_BUNDLE_ID;
 			const host =
 				row.apns_env === "sandbox" ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
 			const res = await fetch(`${host}/3/device/${row.apns_token}`, {
@@ -97,7 +107,7 @@ export async function sendApnsPushToUser(
 					"apns-priority": "10",
 					"content-type": "application/json",
 				},
-				body,
+				body: notification(row.language),
 			});
 
 			if (res.ok) {

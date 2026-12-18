@@ -60,7 +60,6 @@ time {
 svg,
 button,
 .avatar,
-.tag,
 .count {
 	flex-shrink: 0;
 }
@@ -145,8 +144,7 @@ button.icon:hover:not(:disabled) {
 	background: #2024320c;
 	color: var(--accent);
 }
-.avatar,
-.taskIcon {
+.avatar {
 	display: inline-grid;
 	place-items: center;
 	flex: none;
@@ -157,25 +155,16 @@ button.icon:hover:not(:disabled) {
 	color: #166cdb;
 	font-weight: 600;
 }
-.avatar.agent {
-	color: #603bed;
-	background: linear-gradient(145deg, #f3efff, #d6c8ff);
-}
 .avatar.group {
 	color: #474ad0;
 	background: linear-gradient(145deg, #eeefff, #ced4ff);
 }
-.tag,
 .count {
 	font-size: 11px;
 	line-height: 16px;
 	border-radius: 14px;
 	padding: 0 5px;
 	font-weight: 500;
-}
-.tag {
-	color: var(--accent);
-	background: #2465fa18;
 }
 .count {
 	color: white;
@@ -373,9 +362,7 @@ label.row:hover {
 }
 .line,
 .sender,
-.cardTitle,
 .inline,
-.actions,
 dialog footer,
 .replyPreview {
 	display: flex;
@@ -407,16 +394,6 @@ dialog footer,
 }
 .chat {
 	background: #fafbfe;
-}
-.preview {
-	max-width: 460px;
-	display: grid;
-	justify-items: center;
-	gap: 10px;
-	color: var(--ink);
-}
-.preview button {
-	width: 100%;
 }
 .menu {
 	position: relative;
@@ -460,28 +437,6 @@ dialog footer,
 	gap: 8px;
 	padding-inline: 17px;
 }
-.agentTitle {
-	min-width: 0;
-	flex: 1;
-	gap: 8px;
-	justify-content: start;
-	text-align: left;
-	padding: 0;
-	background: none;
-}
-.agentTitle:hover:not(:disabled) {
-	background: none;
-}
-.agentTitle:hover strong {
-	color: var(--blue);
-}
-.agentTitle .identity {
-	flex: 0 1 auto;
-}
-.sheetBody .preview {
-	padding-top: 10px;
-	padding-bottom: 10px;
-}
 .artifact {
 	background: white;
 	border: 1px solid var(--line);
@@ -517,6 +472,10 @@ dialog footer,
 	gap: 9px;
 	align-items: flex-start;
 	margin-bottom: 18px;
+}
+.message > .avatar {
+	border-radius: 7px;
+	object-fit: cover;
 }
 .message.mine {
 	flex-direction: row-reverse;
@@ -567,8 +526,6 @@ dialog footer,
 .reply:focus-visible {
 	opacity: 1;
 }
-.card,
-.approval,
 .file {
 	background: white;
 	max-width: 100%;
@@ -578,74 +535,12 @@ dialog footer,
 	padding: 15px;
 	text-align: left;
 }
-.card,
-.approval {
-	width: 345px;
-}
-.threads .approval {
-	margin: 8px 0;
-}
-.approval small {
-	display: block;
-	margin: 6px 0 10px;
-}
-.actions,
 dialog footer {
 	justify-content: flex-end;
 	flex-wrap: wrap;
 }
-.cardTitle {
-	gap: 10px;
-	font-size: 15px;
-	margin-bottom: 9px;
-}
-.card p {
-	white-space: pre-wrap;
-	color: #575e6f;
-	font-size: 13px;
-	display: -webkit-box;
-	-webkit-line-clamp: 5;
-	-webkit-box-orient: vertical;
-	overflow: hidden;
-}
-.card-action {
-	width: 100%;
-	margin-top: 6px;
-	background: #eff4ff;
-}
 .file {
 	gap: 9px;
-}
-.taskIcon {
-	background: #da414e;
-	color: white;
-	width: 22px;
-	height: 22px;
-}
-.taskIcon.completed {
-	background: #25b781;
-}
-.taskIcon.input-required {
-	background: #ed9415;
-}
-.taskIcon.canceled {
-	background: #939aad;
-}
-.taskIcon.busy {
-	background: none;
-	border: 3px solid #dce7ff;
-	border-top-color: var(--blue);
-	animation: spin 1s linear infinite;
-}
-@keyframes spin {
-	to {
-		transform: rotate(360deg);
-	}
-}
-@media (prefers-reduced-motion: reduce) {
-	.taskIcon.busy {
-		animation: none;
-	}
 }
 .composer {
 	display: flex;
@@ -733,27 +628,6 @@ dialog footer {
 .row > svg {
 	color: var(--accent);
 }
-.agentRow .identity {
-	min-width: 110px;
-}
-.agentRow {
-	flex-wrap: wrap;
-}
-.agentRow i {
-	display: inline-block;
-	height: 7px;
-	width: 7px;
-	border-radius: 50%;
-	background: #bfc3d1;
-	margin-right: 5px;
-}
-.agentRow .online {
-	background: #22b976;
-}
-.page .approval {
-	width: 100%;
-	margin-bottom: 10px;
-}
 .logout {
 	margin-top: 20px;
 	background: white;
@@ -830,46 +704,8 @@ dialog footer button {
 .sheetBody .row {
 	padding-block: 9px;
 }
-.sheetBody .step {
-	color: var(--muted);
-	padding-left: 10px;
-	border-left: 2px solid #cadbff;
-	font-size: 13px;
-}
 .sheetBody input.field {
 	margin: 10px 0;
-}
-.quotaGrid {
-	display: grid;
-	grid-template-columns: repeat(2, minmax(0, 1fr));
-	gap: 14px;
-}
-.permissions fieldset {
-	margin: 0;
-	min-width: 0;
-	border-radius: 13px;
-	border: 1px solid var(--line);
-	background: white;
-	padding: 12px;
-}
-.permissions legend {
-	font-weight: 600;
-}
-.permissions label:not(.row) {
-	display: flex;
-	align-items: center;
-	justify-content: space-between;
-	font-size: 13px;
-	gap: 5px;
-	margin: 0;
-}
-.permissions input[type="number"] {
-	text-align: right;
-	width: 49%;
-	padding: 6px;
-}
-.permissions [role="alert"] {
-	color: #b22024;
 }
 .error {
 	position: fixed;
@@ -899,8 +735,7 @@ dialog .error {
 	padding: 18px;
 	background: linear-gradient(140deg, #eaf0ff, #f9f9fc 55%, #eeeffa);
 }
-.authCard,
-.previewBanner {
+.authCard {
 	width: min(100%, 390px);
 	padding: 30px;
 	background: white;
@@ -916,8 +751,7 @@ dialog .error {
 	margin-bottom: 10px;
 }
 .authCard h2,
-.authCard input,
-.previewBanner {
+.authCard input {
 	margin-bottom: 14px;
 }
 .authCard button {
@@ -989,9 +823,6 @@ dialog .error {
 	}
 	.messageBody {
 		max-width: calc(100% - 85px);
-	}
-	.mine .messageBody {
-		max-width: calc(100% - 44px);
 	}
 	.thread header {
 		gap: 5px;
@@ -1082,16 +913,6 @@ dialog .error {
 		padding: 12px;
 		gap: 9px;
 	}
-	.agentRow .actions {
-		flex-basis: 100%;
-		justify-content: start;
-	}
-	.agentRow .actions button {
-		padding: 7px 9px;
-	}
-	.quotaGrid {
-		grid-template-columns: 1fr;
-	}
 	.inline select {
 		max-width: 53%;
 	}
@@ -1107,4 +928,13 @@ dialog .error {
 	.message .reply {
 		opacity: 0.65;
 	}
+}
+
+.row label[for="language"] {
+	flex: 1;
+	font-weight: 600;
+}
+.row select#language {
+	width: auto;
+	max-width: 65%;
 }

@@ -14,4 +14,3 @@ R2_ACCOUNT_ID=
 R2_BUCKET=stratchat-media
 R2_ACCESS_KEY_ID=
 R2_SECRET_ACCESS_KEY=
-APNS_MAC_BUNDLE_ID=com.nbtxy.stratchat.mac

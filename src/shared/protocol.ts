@@ -1,17 +1,9 @@
-export type PrincipalType = "user" | "agent";
-export type ConversationType = "dm_human" | "dm_agent" | "group";
-export type MessageType =
-	| "text"
-	| "markdown"
-	| "media"
-	| "agent_card"
-	| "task_card"
-	| "system";
+export type ConversationType = "dm_human" | "group";
+export type MessageType = "text" | "markdown" | "media" | "system";
 
 export interface UserSummary {
 	user_id: string;
 	email?: string;
-	handle: string | null;
 	display_name: string | null;
 	avatar_url: string | null;
 }
@@ -32,7 +24,7 @@ export interface ConversationMessage {
 	client_msg_id: string;
 	conversation_id: string;
 	sender_id: string;
-	sender_type: PrincipalType;
+	sender_type: "user";
 	type: MessageType;
 	content: string;
 	metadata_json?: string;
@@ -62,5 +54,3 @@ export interface WsSyncPullPayload {
 export interface WsReadCursorPayload {
 	last_read_seq: number;
 }
-
-export const HANDLE_RE = /^[a-z0-9][a-z0-9_.-]{2,31}$/;

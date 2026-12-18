@@ -1,6 +1,9 @@
 {
 	"$schema": "node_modules/wrangler/config-schema.json",
 	"name": "stratchat",
+	"routes": [
+		{ "pattern": "stratchat.app", "custom_domain": true }
+	],
 	"main": "./src/worker/index.ts",
 	"compatibility_date": "2025-10-08",
 	"compatibility_flags": [
@@ -16,7 +19,7 @@
 		{
 			"binding": "DB",
 			"database_name": "stratchat-db",
-			"database_id": "00000000-0000-0000-0000-000000000000",
+			"database_id": "22d91eda-60d3-49e5-8009-e5e22b1a7b49",
 			"migrations_dir": "migrations"
 		}
 	],
@@ -35,20 +38,19 @@
 			{
 				"name": "USER_INBOX",
 				"class_name": "UserInboxDO"
-			},
-			{
-				"name": "AGENT_GATEWAY",
-				"class_name": "AgentGatewayDO"
 			}
 		]
 	},
 	"migrations": [
 		{
 			"tag": "v1",
+			"new_sqlite_classes": ["Chat"]
+		},
+		{
+			"tag": "im-v1",
 			"new_sqlite_classes": [
 				"ConversationDO",
-				"UserInboxDO",
-				"AgentGatewayDO"
+				"UserInboxDO"
 			]
 		}
 	],

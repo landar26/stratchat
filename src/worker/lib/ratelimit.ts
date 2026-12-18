@@ -1,4 +1,4 @@
-import { HTTPException } from "hono/http-exception";
+import { ApiError } from "./errors";
 
 const WINDOW_MS = 60_000;
 const buckets = new Map<string, { count: number; resetAt: number }>();
@@ -11,9 +11,7 @@ export function enforceRateLimit(key: string, maxPerMinute: number): void {
 		return;
 	}
 	if (current.count >= maxPerMinute) {
-		throw new HTTPException(429, {
-			message: "Too many requests. Please slow down and try again.",
-		});
+		throw new ApiError(429, "rate_limited");
 	}
 	current.count += 1;
 }
