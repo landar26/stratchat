@@ -1,7 +1,6 @@
-import { zValidator } from "@hono/zod-validator";
-import { and, eq, inArray, like, or } from "drizzle-orm";
+import { ApiError, validateBody } from "../lib/errors";
+import { and, eq, inArray, or } from "drizzle-orm";
 import { Hono } from "hono";
-import { HTTPException } from "hono/http-exception";
 import { z } from "zod";
 import { friendships, users } from "../db/schema";
 import type { AppEnv } from "../env";
@@ -16,16 +15,16 @@ friendRoutes.use("*", requireUser);
 const requestSchema = z
 	.object({
 		target_user_id: z.string().trim().min(1).optional(),
-		handle: z.string().trim().toLowerCase().min(3).max(32).optional(),
+		email: z.string().trim().toLowerCase().email().optional(),
 		note: z.string().trim().max(200).optional(),
 	})
-	.refine((d) => Boolean(d.target_user_id || d.handle), {
-		message: "Either target_user_id or handle is required.",
+	.refine((d) => Boolean(d.target_user_id || d.email), {
+		message: "Either target_user_id or email is required.",
 	});
 
 friendRoutes.get("/search", async (c) => {
 	const auth = getAuth(c);
-	const q = (c.req.query("q") ?? "").trim().toLowerCase().replace(/^@/, "");
+	const q = (c.req.query("q") ?? "").trim().toLowerCase();
 	if (q.length < 2) {
 		return c.json({ users: [] });
 	}
@@ -34,12 +33,12 @@ friendRoutes.get("/search", async (c) => {
 	const rows = await db
 		.select({
 			userId: users.userId,
-			handle: users.handle,
+			email: users.email,
 			displayName: users.displayName,
 			avatarUrl: users.avatarUrl,
 		})
 		.from(users)
-		.where(or(like(users.handle, `${q}%`), eq(users.email, q)))
+		.where(eq(users.email, q))
 		.limit(20)
 		.all();
 
@@ -48,7 +47,7 @@ friendRoutes.get("/search", async (c) => {
 			.filter((u) => u.userId !== auth.userId)
 			.map((u) => ({
 				user_id: u.userId,
-				handle: u.handle,
+				email: u.email,
 				display_name: u.displayName,
 				avatar_url: u.avatarUrl,
 			})),
@@ -74,7 +73,7 @@ friendRoutes.get("/", async (c) => {
 			? await db
 					.select({
 						userId: users.userId,
-						handle: users.handle,
+						email: users.email,
 						displayName: users.displayName,
 						avatarUrl: users.avatarUrl,
 					})
@@ -103,7 +102,7 @@ friendRoutes.get("/", async (c) => {
 			updated_at: r.updatedAt,
 			user: {
 				user_id: peer.userId,
-				handle: peer.handle,
+				email: r.status === "accepted" || r.addresseeId === auth.userId ? peer.email : null,
 				display_name: peer.displayName,
 				avatar_url: peer.avatarUrl,
 			},
@@ -121,20 +120,20 @@ friendRoutes.get("/", async (c) => {
 	return c.json({ friends, incoming, outgoing, blocked });
 });
 
-friendRoutes.post("/requests", zValidator("json", requestSchema), async (c) => {
+friendRoutes.post("/requests", validateBody(requestSchema), async (c) => {
 	const auth = getAuth(c);
 	const body = c.req.valid("json");
 	const db = c.get("db");
 
 	const target = body.target_user_id
 		? await db.select().from(users).where(eq(users.userId, body.target_user_id)).get()
-		: await db.select().from(users).where(eq(users.handle, body.handle!)).get();
+		: await db.select().from(users).where(eq(users.email, body.email!)).get();
 
 	if (!target) {
-		throw new HTTPException(404, { message: "Target user not found." });
+		throw new ApiError(404, "user_missing");
 	}
 	if (target.userId === auth.userId) {
-		throw new HTTPException(400, { message: "Cannot add yourself as a friend." });
+		throw new ApiError(400, "self_request");
 	}
 
 	const pairKey = makePairKey(auth.userId, target.userId);
@@ -146,7 +145,7 @@ friendRoutes.post("/requests", zValidator("json", requestSchema), async (c) => {
 			return c.json({ friendship_id: existing.friendshipId, status: "accepted" });
 		}
 		if (existing.status === "blocked") {
-			throw new HTTPException(403, { message: "Cannot send friend request." });
+			throw new ApiError(403, "request_denied");
 		}
 		// If the other side already sent us a pending request, auto-accept!
 		if (existing.status === "pending" && existing.requesterId === target.userId) {
@@ -193,8 +192,8 @@ friendRoutes.post("/requests", zValidator("json", requestSchema), async (c) => {
 				note: body.note ?? null,
 			}),
 			sendApnsPushToUser(c.env, target.userId, {
-				title: "收到新的好友申请",
-				body: body.note || "打开 StratChat 查看并同意好友申请",
+				kind: "friend",
+				body: body.note || undefined,
 				data: { friendship_id: friendshipId },
 			}),
 		]),
@@ -221,7 +220,7 @@ friendRoutes.post("/requests/:friendshipId/accept", async (c) => {
 		.get();
 
 	if (!row) {
-		throw new HTTPException(404, { message: "Pending friend request not found." });
+		throw new ApiError(404, "request_missing");
 	}
 
 	const now = Date.now();
@@ -261,7 +260,7 @@ friendRoutes.post("/requests/:friendshipId/reject", async (c) => {
 		.get();
 
 	if (!row) {
-		throw new HTTPException(404, { message: "Pending friend request not found." });
+		throw new ApiError(404, "request_missing");
 	}
 
 	await db
@@ -282,7 +281,7 @@ friendRoutes.post("/:userId/block", async (c) => {
 		.where(and(eq(friendships.pairKey, makePairKey(userId, peer)), eq(friendships.status, "accepted")))
 		.returning()
 		.get();
-	if (!row) throw new HTTPException(404, { message: "好友不存在" });
+	if (!row) throw new ApiError(404, "friend_missing");
 	c.executionCtx.waitUntil(
 		c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(peer)).pushEvent("friend.removed", {}),
 	);
@@ -296,7 +295,7 @@ friendRoutes.delete("/:userId", async (c) => {
 	const pairKey = makePairKey(auth.userId, peerId);
 
 	const row = await db.select().from(friendships).where(eq(friendships.pairKey, pairKey)).get();
-	if (row?.status === "blocked" && row.requesterId !== auth.userId) throw new HTTPException(403);
+	if (row?.status === "blocked" && row.requesterId !== auth.userId) throw new ApiError(403, "request_denied");
 	await db.delete(friendships).where(eq(friendships.pairKey, pairKey));
 	c.executionCtx.waitUntil(
 		c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(peerId)).pushEvent("friend.removed", {}),

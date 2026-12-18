@@ -1,3 +1,5 @@
+import { failure } from "./i18n";
+
 export interface StoredSession {
 	sessionId?: string;
 	accessToken: string;
@@ -5,7 +7,7 @@ export interface StoredSession {
 	userId: string;
 }
 
-const STORAGE_KEY = "stratchat_web_session";
+const STORAGE_KEY = "stratchat_im_session";
 
 export function loadSession(): StoredSession | null {
 	try {
@@ -77,9 +79,14 @@ export async function apiFetch<T = Record<string, unknown>>(
 	}
 
 	const text = await res.text();
-	const json = text ? (JSON.parse(text) as Record<string, unknown>) : {};
+	let json: Record<string, unknown>;
+	try {
+		json = text ? JSON.parse(text) : {};
+	} catch {
+		throw new Error(failure("internal_error"));
+	}
 	if (!res.ok) {
-		throw new Error((json.message as string) || (json.error as string) || `HTTP ${res.status}`);
+		throw new Error(failure(json.code ?? json.error));
 	}
 	return json as T;
 }
