@@ -1,4 +1,7 @@
 {
+  "发送中…": "Sending…",
+  "重新获取": "Resend",
+  "重新获取（%@s）": "Resend (%@s)",
   "%@ 位成员": "Members: %@",
   "6 位邮箱验证码": "6-digit email code",
   "Web 浏览器": "Web Browser",

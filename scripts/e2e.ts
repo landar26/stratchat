@@ -74,6 +74,14 @@ function openWs(path: string, token: string): Promise<WebSocket> {
 	});
 }
 
+function closeWs(ws: WebSocket): Promise<void> {
+	return new Promise((resolve) => {
+		if (ws.readyState === WebSocket.CLOSED) return resolve();
+		ws.addEventListener("close", () => resolve(), { once: true });
+		ws.close(1000);
+	});
+}
+
 function waitForEvent<T = unknown>(
 	ws: WebSocket,
 	eventName: string,
@@ -144,6 +152,22 @@ async function main() {
 			body: { display_name: "Bob" },
 		});
 		assert.equal(p2.status, 200);
+	});
+
+	await test("Email OTP cooldown and throttling report remaining seconds", async () => {
+		const email = `cooldown-${suffix}@example.com`;
+		const send = () => api<{ cooldown_seconds: number; retry_after: number; code: string }>(
+			"/api/v1/auth/email/send", { body: { email } },
+		);
+		const first = await send();
+		assert.equal(first.status, 200);
+		assert.equal(first.data.cooldown_seconds, 60);
+		for (let attempt = 2; attempt <= 6; attempt++) {
+			const blocked = await send();
+			assert.equal(blocked.status, 429);
+			assert.equal(blocked.data.code, attempt === 6 ? "rate_limited" : "cooldown_active");
+			assert.ok(blocked.data.retry_after > 0 && blocked.data.retry_after <= 60);
+		}
 	});
 
 	await test("Language options and stable error codes", async () => {
@@ -425,6 +449,44 @@ async function main() {
 		assert.equal(chat.unread_count, 0);
 	});
 
+	await test("Group messages reach both inbox connections and sync after disconnect", async () => {
+		const path = `/api/v1/conversations/${groupId}/messages`;
+		const send = (n: number) => api<{ message: { seq: number; content: string } }>(path, {
+			token: bob.access_token,
+			body: { client_msg_id: `grp_${suffix}_${n}`, content: `Group message ${n}` },
+		});
+		const first = await openWs("/api/v1/inbox/ws", alice.access_token);
+		const second = await openWs("/api/v1/inbox/ws", alice.access_token);
+		try {
+			const events = [first, second].map((ws) =>
+				waitForEvent<{ seq: number; content: string }>(ws, "message.created"),
+			);
+			const [sent, ...received] = await Promise.all([send(2), ...events] as const);
+			assert.equal(sent.status, 201);
+			for (const event of received) assert.deepEqual(event.payload, sent.data.message);
+
+			await closeWs(first);
+			const [next, remaining] = await Promise.all([send(3), waitForEvent(second, "message.created")]);
+			assert.deepEqual(remaining.payload, next.data.message);
+		} finally {
+			await Promise.all([first, second].map(closeWs));
+		}
+
+		const offline = await send(4);
+		assert.equal(offline.status, 201);
+		const sync = await api<{ messages: unknown[] }>(`${path}?since_seq=3`, { token: alice.access_token });
+		assert.equal(sync.status, 200);
+		assert.deepEqual(sync.data.messages, [offline.data.message]);
+
+		const reconnected = await openWs("/api/v1/inbox/ws", alice.access_token);
+		try {
+			const [next, live] = await Promise.all([send(5), waitForEvent(reconnected, "message.created")]);
+			assert.deepEqual(live.payload, next.data.message);
+		} finally {
+			await closeWs(reconnected);
+		}
+	});
+
 	await test("Remove a conversation only for me, restore it, and resurface on new messages", async () => {
 		const token = alice.access_token;
 		const group = await api<{ conversation_id: string }>("/api/v1/conversations/groups", {
@@ -492,11 +554,19 @@ async function main() {
 			},
 		});
 		assert.equal(sign.status, 200);
-		const uploaded = await fetch(sign.data.url, {
+		const fetchMedia = (url: string, init?: RequestInit) => {
+			const base = new URL(BASE);
+			if (["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) {
+				assert.equal(new URL(url).origin, base.origin, "Local media URL must target the test Worker");
+				return fetch(url, { ...init, redirect: "error" });
+			}
+			return fetch(url, init);
+		};
+		const uploaded = await fetchMedia(sign.data.url, {
 			method: "PUT",
 			body: payload,
 		});
-		assert.ok(uploaded.ok);
+		assert.ok(uploaded.ok, `Attachment upload returned HTTP ${uploaded.status}`);
 		const file = { key: sign.data.key, name: "test.txt", size: payload.length };
 		const sent = await api(`/api/v1/conversations/${groupId}/messages`, {
 			token,
@@ -513,7 +583,9 @@ async function main() {
 			body: { key: file.key },
 		});
 		assert.equal(link.status, 200);
-		assert.equal(await (await fetch(link.data.url)).text(), payload);
+		const downloaded = await fetchMedia(link.data.url);
+		assert.equal(downloaded.status, 200);
+		assert.equal(await downloaded.text(), payload);
 		assert.equal((await api("/api/v1/media/download", { body: { key: file.key } })).status, 401);
 		assert.equal(
 			(

@@ -10,6 +10,7 @@ import type {
 import type { Env } from "../env";
 import { sendApnsPushToUser } from "../lib/apns";
 import { prefixedId } from "../lib/crypto";
+import { notifyOnlineMembers } from "../lib/inbox";
 import { MAX_MESSAGE_LENGTH, MAX_SYNC_BATCH } from "../limits";
 
 interface ConnState {
@@ -255,9 +256,8 @@ export class ConversationDO extends Server<Env> {
 			.run();
 		this.broadcast(this.envelope("message.created", message));
 
-		// Fan out inbox updates to human members in the background
-		const memberUserIds = await this.loadMemberUserIds(conversationId);
-		this.ctx.waitUntil(this.notifyMembersInbox(memberUserIds, message));
+		this.ctx.waitUntil(notifyOnlineMembers(this.env, conversationId, "message.created", message));
+		if (this.env.APNS_KEY_ID) this.ctx.waitUntil(this.notifyAppleDevices(message));
 
 		return message;
 	}
@@ -315,53 +315,34 @@ export class ConversationDO extends Server<Env> {
 		return { last_read_seq: clamped };
 	}
 
-	private async loadMemberUserIds(conversationId: string): Promise<string[]> {
-		const { results } = await this.env.DB.prepare(
-			`SELECT user_id FROM conversation_members
-			 WHERE conversation_id = ?`,
+	private async notifyAppleDevices(message: ConversationMessage): Promise<void> {
+		const rows = await this.env.DB.prepare(
+			`SELECT u.user_id, u.display_name, c.type, c.title FROM conversation_members m
+			 JOIN users u ON m.user_id=u.user_id JOIN conversations c ON c.conversation_id=m.conversation_id
+			 WHERE m.conversation_id=? AND m.user_id<>?`,
 		)
-			.bind(conversationId)
-			.all<{ user_id: string }>();
-		return results.map((r) => r.user_id);
-	}
-
-	private async notifyMembersInbox(memberUserIds: string[], message: ConversationMessage): Promise<void> {
-		if (this.env.APNS_KEY_ID) {
-			const rows = await this.env.DB.prepare(
-				`SELECT u.user_id, u.display_name, c.type, c.title FROM conversation_members m
-				 JOIN users u ON m.user_id=u.user_id JOIN conversations c ON c.conversation_id=m.conversation_id
-				 WHERE m.conversation_id=? AND m.user_id<>?`,
-			)
-				.bind(message.conversation_id, message.sender_id)
-				.all<{ user_id: string; display_name: string | null; type: string; title: string }>();
-			const mentions = message.content.toLowerCase().split(/(?:^|\s)@/u).slice(1);
-			for (const peer of rows.results) {
-				const name = peer.display_name?.toLowerCase();
-				if (
-					peer.type === "dm_human" ||
-					(peer.type === "group" && name && mentions.some((m) => {
-						return m.startsWith(name) && !/^[\p{L}\p{N}_]/u.test(m.slice(name.length));
-					}))
-				) {
-					this.ctx.waitUntil(
-						sendApnsPushToUser(this.env, peer.user_id, {
-							kind: "message",
-							title: peer.title || undefined,
-							body: message.content.slice(0, 140),
-							threadId: message.conversation_id,
-							data: { conversation_id: message.conversation_id, message_id: message.message_id },
-						}),
-					);
-				}
+			.bind(message.conversation_id, message.sender_id)
+			.all<{ user_id: string; display_name: string | null; type: string; title: string }>();
+		const mentions = message.content.toLowerCase().split(/(?:^|\s)@/u).slice(1);
+		for (const peer of rows.results) {
+			const name = peer.display_name?.toLowerCase();
+			if (
+				peer.type === "dm_human" ||
+				(peer.type === "group" && name && mentions.some((m) => {
+					return m.startsWith(name) && !/^[\p{L}\p{N}_]/u.test(m.slice(name.length));
+				}))
+			) {
+				this.ctx.waitUntil(
+					sendApnsPushToUser(this.env, peer.user_id, {
+						kind: "message",
+						title: peer.title || undefined,
+						body: message.content.slice(0, 140),
+						threadId: message.conversation_id,
+						data: { conversation_id: message.conversation_id, message_id: message.message_id },
+					}),
+				);
 			}
 		}
-		await Promise.allSettled(
-			memberUserIds.map(async (uid) => {
-				const inboxId = this.env.USER_INBOX.idFromName(uid);
-				const stub = this.env.USER_INBOX.get(inboxId);
-				await stub.pushEvent("message.created", message);
-			}),
-		);
 	}
 
 	async onMessage(connection: Connection<ConnState>, raw: WSMessage): Promise<void> {

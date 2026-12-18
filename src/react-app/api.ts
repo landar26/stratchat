@@ -55,6 +55,14 @@ async function renew(session: StoredSession): Promise<StoredSession | null> {
 	return result?.userId === session.userId ? result : null;
 }
 
+export class RateLimitError extends Error {
+	readonly seconds: number;
+	constructor(message: string, seconds: number) {
+		super(message);
+		this.seconds = seconds;
+	}
+}
+
 export async function apiFetch<T = Record<string, unknown>>(
 	path: string,
 	options: { method?: string; body?: unknown; auth?: boolean } = {},
@@ -86,7 +94,11 @@ export async function apiFetch<T = Record<string, unknown>>(
 		throw new Error(failure("internal_error"));
 	}
 	if (!res.ok) {
-		throw new Error(failure(json.code ?? json.error));
+		const message = failure(json.code ?? json.error);
+		if (res.status === 429 && typeof json.retry_after === "number" && json.retry_after > 0) {
+			throw new RateLimitError(message, json.retry_after);
+		}
+		throw new Error(message);
 	}
 	return json as T;
 }

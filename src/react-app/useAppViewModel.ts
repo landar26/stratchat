@@ -1,7 +1,8 @@
+import { useOtpCooldown } from "./useOtpCooldown";
 import { useFriendsViewModel } from "./useFriendsViewModel";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
 import { t, useLanguage, locale, failure } from "./i18n";
-import { apiFetch, loadSession, saveSession } from "./api";
+import { apiFetch, RateLimitError, loadSession, saveSession } from "./api";
 import { chatTitle, type User, type Conversation, type FriendItem, type Message } from "./models";
 import { initialRoute, navigate } from "./router";
 
@@ -15,8 +16,24 @@ export function useAppViewModel() {
 	const [error, setError] = useState<string | null>(null);
 
 	// Login & onboarding state
-	const [email, setEmail] = useState("");
+	const [email, updateEmail] = useState("");
+	const { remaining, cooling, startCooldown } = useOtpCooldown(email);
+	const [otpSending, setOtpSending] = useState(false);
+	const sending = useRef(false);
 	const [otpSent, setOtpSent] = useState(false);
+	function setEmail(value: string) {
+		if (sending.current) return;
+		updateEmail(value);
+		if (value.trim().toLowerCase() !== email.trim().toLowerCase()) {
+			setError(null);
+			setCode("");
+			setDevCode(null);
+			setOtpSent(false);
+		}
+	}
+	useEffect(() => {
+		if (remaining > 0) setOtpSent(true);
+	}, [email, remaining]);
 	const [code, setCode] = useState("");
 	const [devCode, setDevCode] = useState<string | null>(null);
 	const [displayNameInput, setDisplayNameInput] = useState("");
@@ -193,16 +210,24 @@ export function useAppViewModel() {
 		};
 	}, [user, refreshWorkspace, history]);
 	async function handleSendOtp() {
+		if (sending.current || cooling() || !email.trim()) return;
+		sending.current = true;
+		setOtpSending(true);
 		setError(null);
 		try {
-			const res = await apiFetch<{ dev_code?: string }>("/api/v1/auth/email/send", {
-				body: { email, language: locale() },
+			const res = await apiFetch<{ dev_code?: string; cooldown_seconds?: number }>("/api/v1/auth/email/send", {
+				body: { email: email.trim(), language: locale() },
 				auth: false,
 			});
+			startCooldown(res.cooldown_seconds ?? 60);
 			setOtpSent(true);
-			if (res.dev_code) setDevCode(res.dev_code);
+			setDevCode(res.dev_code ?? null);
 		} catch (err) {
+			if (err instanceof RateLimitError) startCooldown(err.seconds);
 			report(err);
+		} finally {
+			sending.current = false;
+			setOtpSending(false);
 		}
 	}
 
@@ -339,6 +364,8 @@ export function useAppViewModel() {
 			code,
 			setCode,
 			otpSent,
+			otpSending,
+			remaining,
 			devCode,
 			error,
 			handleSendOtp,

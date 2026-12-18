@@ -53,12 +53,14 @@ export async function sendApnsPushToUser(
 	}
 
 	const { results } = await env.DB.prepare(
-		`SELECT session_id, platform, apns_token, apns_env, language
+		`SELECT session_id, platform, apns_token, apns_env, language,
+		        EXISTS (SELECT 1 FROM inbox_presence WHERE user_id = sessions.user_id) AS online
 		 FROM sessions
 		 WHERE user_id = ? AND revoked_at IS NULL AND apns_token IS NOT NULL AND expires_at > ?`,
 	)
 		.bind(userId, Date.now())
 		.all<{
+			online: number;
 			session_id: string;
 			platform: string;
 			apns_token: string;
@@ -70,8 +72,11 @@ export async function sendApnsPushToUser(
 		return { sent: 0, skipped: false };
 	}
 
-	const inbox = env.USER_INBOX.get(env.USER_INBOX.idFromName(userId));
-	const foreground = new Set(await inbox.foregroundSessions().catch(() => []));
+	const foreground = new Set<string>();
+	if (results[0].online) {
+		const inbox = env.USER_INBOX.get(env.USER_INBOX.idFromName(userId));
+		for (const session of await inbox.foregroundSessions().catch(() => [])) foreground.add(session);
+	}
 	const notification = (language: "zh-Hans" | "zh-Hant" | "en") => {
 		const [message, friend, prompt] = {
 			"zh-Hans": ["收到新消息", "收到新的好友申请", "打开 StratChat 查看好友申请"],
