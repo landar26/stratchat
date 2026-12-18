@@ -12,25 +12,8 @@ interface InboxConnState {
 export class UserInboxDO extends Server<Env> {
 	static options = { hibernate: true };
 
-	private schemaReady = false;
-
-	private ensureSchema(): void {
-		if (this.schemaReady) return;
-		this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
-
-		this.ctx.storage.sql.exec(`
-			CREATE TABLE IF NOT EXISTS recent_events (
-				id INTEGER PRIMARY KEY AUTOINCREMENT,
-				event TEXT NOT NULL,
-				payload_json TEXT NOT NULL,
-				created_at INTEGER NOT NULL
-			);
-		`);
-		this.schemaReady = true;
-	}
-
 	onStart(): void {
-		this.ensureSchema();
+		this.ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
 	}
 
 	async onConnect(connection: Connection<InboxConnState>, ctx: ConnectionContext): Promise<void> {
@@ -44,6 +27,11 @@ export class UserInboxDO extends Server<Env> {
 		}
 
 		connection.setState({ userId, sessionId, deviceId });
+		// Serialize registration with last-socket cleanup, including rapid reconnects.
+		await this.ctx.blockConcurrencyWhile(async () => {
+			await this.env.DB.prepare("INSERT OR IGNORE INTO inbox_presence (user_id) VALUES (?)")
+				.bind(userId).run();
+		});
 		const ack: WsEnvelope<{ user_id: string }> = {
 			v: 1,
 			event: "inbox.connected",
@@ -51,6 +39,22 @@ export class UserInboxDO extends Server<Env> {
 			payload: { user_id: userId },
 		};
 		connection.send(JSON.stringify(ack));
+	}
+
+	private hasLiveSocket(): boolean {
+		return this.ctx.getWebSockets().some((ws) => ws.readyState === WebSocket.OPEN);
+	}
+
+	private async removeIfOffline(userId: string): Promise<void> {
+		await this.ctx.blockConcurrencyWhile(async () => {
+			if (this.hasLiveSocket()) return;
+			await this.env.DB.prepare("DELETE FROM inbox_presence WHERE user_id = ?")
+				.bind(userId).run();
+		});
+	}
+
+	async onClose(connection: Connection<InboxConnState>): Promise<void> {
+		if (connection.state) await this.removeIfOffline(connection.state.userId);
 	}
 
 	async onMessage(connection: Connection<InboxConnState>, raw: WSMessage): Promise<void> {
@@ -71,28 +75,19 @@ export class UserInboxDO extends Server<Env> {
 	}
 
 	async pushEvent(event: string, payload: unknown): Promise<void> {
-		this.ensureSchema();
-		const now = Date.now();
+		// Inboxes only deliver live events. Clients catch up from conversation history by seq.
+		if (!this.hasLiveSocket()) {
+			// Repair stale presence after an abrupt reset without polling idle users.
+			if (this.ctx.id.name) await this.removeIfOffline(this.ctx.id.name);
+			return;
+		}
 		const frame: WsEnvelope<unknown> = {
 			v: 1,
 			event,
-			ts: now,
+			ts: Date.now(),
 			payload,
 		};
-		const serialized = JSON.stringify(frame);
-
-		this.ctx.storage.sql.exec(
-			`INSERT INTO recent_events (event, payload_json, created_at) VALUES (?, ?, ?)`,
-			event,
-			JSON.stringify(payload),
-			now,
-		);
-		// Keep bounded history in DO SQLite (last 200 inbox notifications)
-		this.ctx.storage.sql.exec(
-			`DELETE FROM recent_events WHERE id NOT IN (SELECT id FROM recent_events ORDER BY id DESC LIMIT 200)`,
-		);
-
-		this.broadcast(serialized);
+		this.broadcast(JSON.stringify(frame));
 	}
 
 	async disconnectSession(sessionId: string): Promise<void> {

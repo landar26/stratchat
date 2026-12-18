@@ -9,6 +9,10 @@ export const users = sqliteTable("users", {
 	lastLoginAt: integer("last_login_at").notNull(),
 });
 
+export const inboxPresence = sqliteTable("inbox_presence", {
+	userId: text("user_id").primaryKey().references(() => users.userId, { onDelete: "cascade" }),
+});
+
 export const sessions = sqliteTable("sessions", {
 	sessionId: text("session_id").primaryKey(),
 	userId: text("user_id")

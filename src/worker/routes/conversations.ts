@@ -6,6 +6,7 @@ import { conversationMembers, conversations, friendships, users } from "../db/sc
 import type { AppEnv } from "../env";
 import { getAuth, requireUser } from "../lib/auth";
 import { makePairKey, prefixedId } from "../lib/crypto";
+import { notifyOnlineMembers } from "../lib/inbox";
 import { MAX_GROUP_MEMBERS, MAX_MESSAGE_LENGTH } from "../limits";
 
 export const conversationRoutes = new Hono<AppEnv>();
@@ -208,19 +209,6 @@ conversationRoutes.post("/dm", validateBody(createDmSchema), async (c) => {
 	return c.json({ conversation_id: conversationId, type: "dm_human", created: true }, 201);
 });
 
-async function notifyMembers(env: AppEnv["Bindings"], conversationId: string) {
-	const { results } = await env.DB.prepare("SELECT user_id FROM conversation_members WHERE conversation_id=?")
-		.bind(conversationId)
-		.all<{ user_id: string }>();
-	await Promise.allSettled(
-		results.map((m) =>
-			env.USER_INBOX.get(env.USER_INBOX.idFromName(m.user_id)).pushEvent("conversation.members", {
-				conversation_id: conversationId,
-			}),
-		),
-	);
-}
-
 conversationRoutes.post("/groups", validateBody(createGroupSchema), async (c) => {
 	const auth = getAuth(c);
 	const { title, member_user_ids } = c.req.valid("json");
@@ -248,18 +236,13 @@ conversationRoutes.post("/groups", validateBody(createGroupSchema), async (c) =>
 		).bind(conversationId, auth.userId, now, ids),
 	]);
 
-	for (const uid of uniqueOthers) {
-		const inbox = c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(uid));
-		c.executionCtx.waitUntil(
-			inbox
-				.pushEvent("conversation.created", {
-					conversation_id: conversationId,
-					type: "group",
-					title,
-				})
-				.catch(() => undefined),
-		);
-	}
+	c.executionCtx.waitUntil(
+		notifyOnlineMembers(c.env, conversationId, "conversation.created", {
+			conversation_id: conversationId,
+			type: "group",
+			title,
+		}, auth.userId),
+	);
 
 	return c.json(
 		{
@@ -311,7 +294,9 @@ conversationRoutes.post("/:conversationId/members", validateBody(addMembersSchem
 			throw new ApiError(409, "group_full");
 	}
 
-	c.executionCtx.waitUntil(notifyMembers(c.env, conversationId));
+	c.executionCtx.waitUntil(
+		notifyOnlineMembers(c.env, conversationId, "conversation.members", { conversation_id: conversationId }),
+	);
 	return c.json({ ok: true, conversation_id: conversationId });
 });
 

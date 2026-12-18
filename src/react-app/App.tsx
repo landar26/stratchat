@@ -14,7 +14,7 @@ export function App() {
 	}
 
 	if (model.page === "login") {
-		const { email, setEmail, code, setCode, otpSent, devCode, error, handleSendOtp, handleVerifyOtp } = model;
+		const { email, setEmail, code, setCode, otpSent, otpSending, remaining, devCode, error, handleSendOtp, handleVerifyOtp } = model;
 		return (
 			<main className="authWrap">
 				<div className="authCard">
@@ -25,9 +25,10 @@ export function App() {
 						className="field"
 						placeholder={t("输入邮箱地址")}
 						value={email}
+						disabled={otpSending}
 						onChange={(e) => setEmail(e.target.value)}
 					/>
-					{otpSent ? (
+					{otpSent && (
 						<>
 							<input
 								className="field"
@@ -41,15 +42,19 @@ export function App() {
 									<strong>{devCode}</strong>
 								</div>
 							)}
-							<button className="primary" onClick={handleVerifyOtp}>
+							<button className="primary" disabled={otpSending} onClick={handleVerifyOtp}>
 								{t("登录")}
 							</button>
 						</>
-					) : (
-						<button className="primary" onClick={handleSendOtp}>
-							{t("发送 6 位验证码")}
-						</button>
 					)}
+					<button
+						className={otpSent ? "resend" : "primary"}
+						disabled={otpSending || remaining > 0 || !email.trim()}
+						onClick={handleSendOtp}
+					>
+						{otpSending ? t("发送中…") : remaining > 0 ? t("重新获取（%@s）", remaining)
+							: otpSent ? t("重新获取") : t("发送 6 位验证码")}
+					</button>
 					{error && <p style={{ color: "#dc2626", fontSize: 13 }}>{error}</p>}
 				</div>
 			</main>

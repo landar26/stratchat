@@ -11,7 +11,7 @@ export function enforceRateLimit(key: string, maxPerMinute: number): void {
 		return;
 	}
 	if (current.count >= maxPerMinute) {
-		throw new ApiError(429, "rate_limited");
+		throw new ApiError(429, "rate_limited", Math.ceil((current.resetAt - now) / 1000));
 	}
 	current.count += 1;
 }

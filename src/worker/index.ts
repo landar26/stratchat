@@ -28,7 +28,8 @@ app.use("/api/*", async (c, next) => {
 app.onError((err, c) => {
 	if (err instanceof HTTPException) {
 		const code = err instanceof ApiError ? err.code : "invalid_request";
-		return c.json({ code, error: code }, err.status);
+		const retry_after = err instanceof ApiError ? err.retryAfter : undefined;
+		return c.json({ code, error: code, retry_after }, err.status);
 	}
 	console.error("unhandled_worker_error", err);
 	return c.json({ code: "internal_error", error: "internal_error" }, 500);

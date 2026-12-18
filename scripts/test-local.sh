@@ -22,7 +22,8 @@ REVIEW_OTP=123456
 RESEND_API_KEY=
 VARS
 wrangler d1 migrations apply DB --local --force --persist-to "$state/data"
-wrangler dev --local --ip 127.0.0.1 --port 0 --env-file "$state/.dev.vars" \
+# Keep signed local media URLs on the ephemeral test port, not the production route.
+wrangler dev --local --no-infer-origin-from-routes --ip 127.0.0.1 --port 0 --env-file "$state/.dev.vars" \
   --persist-to "$state/data" >"$state/log" 2>&1 &
 worker=$!
 for _ in {1..60}; do

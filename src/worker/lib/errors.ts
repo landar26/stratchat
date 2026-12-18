@@ -7,6 +7,7 @@ export class ApiError extends HTTPException {
 	constructor(
 		status: ConstructorParameters<typeof HTTPException>[0],
 		readonly code: keyof typeof errors,
+		readonly retryAfter?: number,
 	) {
 		super(status, { message: code });
 	}

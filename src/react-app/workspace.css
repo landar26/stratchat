@@ -754,6 +754,10 @@ dialog .error {
 .authCard input {
 	margin-bottom: 14px;
 }
+.authCard button.resend {
+	margin-top: 10px;
+	font-variant-numeric: tabular-nums;
+}
 .authCard button {
 	width: 100%;
 	font-size: 14px;
