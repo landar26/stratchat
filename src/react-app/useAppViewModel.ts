@@ -1,3 +1,4 @@
+import { isMedia, mediaCache } from "./mediaCache";
 import { useInbox } from "./useInbox";
 import { applyMessage, applyRead, mergeMessages, HistoryCache, historyQuery } from "./chatSync";
 import { useOtpCooldown } from "./useOtpCooldown";
@@ -280,14 +281,20 @@ export function useAppViewModel() {
 		}
 	}
 
-	async function download(key: string, name: string) {
-		const { url } = await apiFetch<{ url: string }>("/api/v1/media/download", {
-			body: { key },
-		});
-		const response = await fetch(url, { credentials: "omit" });
-		if (!response.ok) throw new Error(t("文件下载失败，请重试"));
+	async function download(key: string, name: string, size: number) {
+		const session = loadSession();
+		if (!session || session.userId !== user?.user_id) return;
+		const fetchFile = async () => {
+			const { url } = await apiFetch<{ url: string }>("/api/v1/media/download", { body: { key } });
+			const response = await fetch(url, { credentials: "omit" });
+			if (response.status !== 200) throw new Error(t("文件下载失败，请重试"));
+			return response.blob();
+		};
+		const blob = isMedia(name, size) ? await mediaCache(session).get(key, size, fetchFile) : await fetchFile();
+		const current = loadSession();
+		if (current?.userId !== session.userId || current.sessionId !== session.sessionId) return;
 		const link = document.createElement("a");
-		link.href = URL.createObjectURL(await response.blob());
+		link.href = URL.createObjectURL(blob);
 		link.download = name;
 		link.click();
 		setTimeout(() => URL.revokeObjectURL(link.href), 30000);
@@ -296,6 +303,8 @@ export function useAppViewModel() {
 	async function upload(file: File) {
 		if (!activeConvId || uploading) return;
 		if (!file.size || file.size > 50 * 1024 * 1024) throw new Error(t("请选择不超过 50 MB 的非空文件"));
+		const session = loadSession();
+		if (!session || session.userId !== user?.user_id) return;
 		setUploading(true);
 		try {
 			const { size, name } = file;
@@ -308,11 +317,13 @@ export function useAppViewModel() {
 				credentials: "omit",
 			});
 			if (!put.ok) throw new Error(t("文件上传失败，请重试"));
-			if (loadSession()?.userId === user?.user_id)
-				await sendMessage(name, {
-					type: "media",
-					metadata_json: JSON.stringify({ key, size, name }),
-				});
+			const current = loadSession();
+			if (current?.userId !== session.userId || current.sessionId !== session.sessionId) return;
+			if (isMedia(name, size)) void mediaCache(session).store(key, file);
+			await sendMessage(name, {
+				type: "media",
+				metadata_json: JSON.stringify({ key, size, name }),
+			});
 		} finally {
 			setUploading(false);
 		}
@@ -469,7 +480,7 @@ export function useAppViewModel() {
 	const loggedOut = () =>
 		run(async () => {
 			await apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
-			saveSession(null);
+			await saveSession(null);
 			location.replace("/");
 		});
 	const groupChat = group === "invite" ? activeConv : undefined;

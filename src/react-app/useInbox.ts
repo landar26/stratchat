@@ -75,8 +75,7 @@ export function useInbox(userId: string | undefined, handlers: {
 					if (event === "inbox.connected") return;
 					if (event === "session.revoked") {
 						if (loadSession()?.sessionId === session.sessionId) {
-							saveSession(null);
-							location.reload();
+							void saveSession(null).finally(() => location.reload());
 						}
 						return;
 					}
