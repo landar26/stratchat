@@ -1,3 +1,4 @@
+import { clearHistoryCache } from "./chatSync";
 import { measuredFetch } from "./network";
 import { failure } from "./i18n";
 
@@ -20,6 +21,7 @@ export function loadSession(): StoredSession | null {
 }
 
 export function saveSession(session: StoredSession | null): void {
+	if (!session || loadSession()?.sessionId !== session.sessionId) clearHistoryCache();
 	if (!session) {
 		localStorage.removeItem(STORAGE_KEY);
 		return;

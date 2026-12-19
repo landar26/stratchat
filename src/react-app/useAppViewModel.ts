@@ -1,8 +1,8 @@
 import { useInbox } from "./useInbox";
-import { applyMessage, applyRead, mergeMessages } from "./chatSync";
+import { applyMessage, applyRead, mergeMessages, HistoryCache, historyQuery } from "./chatSync";
 import { useOtpCooldown } from "./useOtpCooldown";
 import { useFriendsViewModel } from "./useFriendsViewModel";
-import { useCallback, useEffect, useReducer, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from "react";
 import { t, useLanguage, locale, failure } from "./i18n";
 import { apiFetch, RateLimitError, loadSession, saveSession } from "./api";
 import { chatTitle, type User, type Conversation, type FriendItem, type Message } from "./models";
@@ -76,6 +76,7 @@ export function useAppViewModel() {
 		setError(null);
 		void action().catch(report);
 	};
+	const cache = useMemo(() => user ? new HistoryCache(user.user_id, loadSession()?.sessionId ?? "") : null, [user]);
 	const conversationsRef = useRef(conversations);
 	conversationsRef.current = conversations;
 	// Advance only through contiguous messages. A later live frame must not skip a failed gap fill.
@@ -95,6 +96,7 @@ export function useAppViewModel() {
 				return row;
 			}).sort((a, b) => b.updated_at - a.updated_at);
 		});
+		return rows;
 	}, []);
 	useEffect(() => {
 		route({ type: "hidden", ids: conversations.filter(c => c.is_hidden).map(c => c.conversation_id) });
@@ -140,19 +142,23 @@ export function useAppViewModel() {
 		reading.current.clear();
 	}, []);
 	const pageRequests = useRef(new Map<string, Promise<void>>());
-	const history = useCallback(async (id: string, before?: number) => {
+	const history = useCallback(async (id: string, before?: number, latest?: number) => {
 		const key = id + ":" + (before ?? "sync");
 		const pending = pageRequests.current.get(key);
 		if (pending) return pending;
 		const request = (async () => {
 			let since = before ? 0 : cursor.current;
+			let query = historyQuery(since, latest, before);
+			if (!query) return markRead(id, since);
 			for (;;) {
-				const query = since ? `since_seq=${since}&limit=200` : `before_seq=${before ?? "latest"}&limit=50`;
 				const page = await apiFetch<{ messages: Message[]; latest_seq: number }>(
 					`/api/v1/conversations/${id}/messages?${query}`,
 				);
 				if (active.current !== id) return;
-				setMessages(prev => mergeMessages(prev.filter(m => m.conversation_id === id), page.messages));
+				const latestPage = query.startsWith("before_seq=latest");
+				cache?.put(id, page.messages, latestPage);
+				setMessages(prev => mergeMessages(prev.filter(m => m.conversation_id === id &&
+					(!latestPage || !m.seq || m.seq > page.latest_seq)), page.messages));
 				if (before) return;
 				const next = page.messages.at(-1)?.seq ?? since;
 				cursor.current = Math.max(cursor.current, next);
@@ -161,16 +167,20 @@ export function useAppViewModel() {
 					return;
 				}
 				since = cursor.current;
+				query = `since_seq=${since}&limit=200`;
 			}
 		})();
 		pageRequests.current.set(key, request);
 		try { await request; } finally { pageRequests.current.delete(key); }
-	}, [markRead]);
+	}, [markRead, cache]);
 	useEffect(() => {
-		cursor.current = highestLive.current = 0;
-		setMessages([]);
-		if (visibleId && user) void history(visibleId).catch(report);
-	}, [visibleId, user, history]);
+		const rows = visibleId ? cache?.read(visibleId) ?? [] : [];
+		cursor.current = highestLive.current = rows.at(-1)?.seq ?? 0;
+		setMessages(rows);
+		if (!visibleId || !cache) return;
+		const chat = conversationsRef.current.find(c => c.conversation_id === visibleId);
+		void history(visibleId, undefined, chat?.latest_seq).catch(report);
+	}, [visibleId, cache, history]);
 	useEffect(() => setReply(null), [activeConvId]);
 
 	// An inbox echo confirms a send even if the HTTP response is lost.
@@ -178,6 +188,7 @@ export function useAppViewModel() {
 	const receive = (msg: Message) => {
 		if (!user) return;
 		if (msg.sender_id === user.user_id) unconfirmed.current.delete(msg.client_msg_id);
+		cache?.put(msg.conversation_id, [msg]);
 		const chat = conversationsRef.current.find(c => c.conversation_id === msg.conversation_id);
 		if (!chat) void refreshChats().catch(report);
 		setConversations(prev => applyMessage(prev, msg, user.user_id));
@@ -189,8 +200,13 @@ export function useAppViewModel() {
 		if (msg.seq === cursor.current) markRead(msg.conversation_id, msg.seq);
 	};
 	const sync = () => {
-		if (active.current) void history(active.current).catch(report);
-		void refreshWorkspace().catch(report);
+		void refreshFriends().catch(report);
+		void refreshChats().then(rows => {
+			const chat = rows.find(c => c.conversation_id === active.current);
+			if (chat && !chat.is_hidden && chat.latest_seq > cursor.current)
+				return history(chat.conversation_id);
+			if (chat && !chat.is_hidden) markRead(chat.conversation_id, cursor.current);
+		}).catch(report);
 	};
 	useInbox(user?.display_name ? user.user_id : undefined, {
 		sync,
