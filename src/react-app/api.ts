@@ -1,3 +1,4 @@
+import { clearMediaCache } from "./mediaCache";
 import { clearHistoryCache } from "./chatSync";
 import { measuredFetch } from "./network";
 import { failure } from "./i18n";
@@ -20,14 +21,32 @@ export function loadSession(): StoredSession | null {
 	}
 }
 
-export function saveSession(session: StoredSession | null): void {
-	if (!session || loadSession()?.sessionId !== session.sessionId) clearHistoryCache();
+export function saveSession(session: StoredSession | null): Promise<void> {
+	let cleanup = Promise.resolve();
+	const previous = loadSession();
+	if (!session || previous?.sessionId !== session.sessionId || previous?.userId !== session.userId) {
+		clearHistoryCache();
+		if (previous) cleanup = clearMediaCache(previous);
+	}
 	if (!session) {
 		localStorage.removeItem(STORAGE_KEY);
-		return;
+	} else {
+		localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
 	}
-	localStorage.setItem(STORAGE_KEY, JSON.stringify(session));
+	return cleanup;
 }
+
+// Another tab may sign out or switch accounts while a media transfer is pending.
+window.addEventListener("storage", event => {
+	if (event.key !== STORAGE_KEY || !event.oldValue) return;
+	let previous: StoredSession;
+	try { previous = JSON.parse(event.oldValue); } catch { return; }
+	const next = loadSession();
+	if (previous && (previous.sessionId !== next?.sessionId || previous.userId !== next?.userId)) {
+		clearHistoryCache();
+		void clearMediaCache(previous);
+	}
+});
 
 let refreshing: Promise<StoredSession | null> | undefined;
 async function renew(session: StoredSession): Promise<StoredSession | null> {
@@ -43,7 +62,7 @@ async function renew(session: StoredSession): Promise<StoredSession | null> {
 			});
 			if (loadSession()?.refreshToken !== session.refreshToken) return null;
 			if (!ref.ok) {
-				if (ref.status === 401) saveSession(null);
+				if (ref.status === 401) await saveSession(null);
 				return null;
 			}
 			const data = (await ref.json()) as { access_token: string; refresh_token: string };

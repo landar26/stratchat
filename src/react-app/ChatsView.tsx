@@ -42,7 +42,7 @@ function ChatMessage({
 	activeConv: Conversation;
 	user: User;
 	run: (action: () => Promise<unknown>) => void;
-	download: (key: string, name: string) => Promise<void>;
+	download: (key: string, name: string, size: number) => Promise<void>;
 	setReply: (m: Message) => void;
 }) {
 	const mine = m.sender_id === user.user_id;
@@ -64,7 +64,7 @@ function ChatMessage({
 				{m.type === "media" && typeof meta.key === "string" ? (
 					<button
 						className="file"
-						onClick={() => run(() => download(String(meta.key), String(meta.name || m.content)))}
+						onClick={() => run(() => download(String(meta.key), String(meta.name || m.content), Number(meta.size)))}
 					>
 						<Icon name="file" />
 						{m.content}
