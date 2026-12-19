@@ -98,6 +98,7 @@ conversationRoutes.get("/", async (c) => {
 			title: conv.title,
 			latest_seq: conv.latestSeq,
 			is_hidden: (hidden ?? -1) >= conv.latestSeq,
+			hidden_through_seq: hidden,
 			last_preview: conv.lastPreview,
 			last_sender_id: conv.lastSenderId,
 			unread_count:
@@ -306,11 +307,17 @@ conversationRoutes.get("/:conversationId/messages", async (c) => {
 	const db = c.get("db");
 	await assertMember(db, conversationId, auth.userId);
 
+	const before = c.req.query("before_seq");
+	const beforeSeq = before === "latest" ? Number.MAX_SAFE_INTEGER : Number(before);
+	if (before !== undefined && (c.req.query("since_seq") !== undefined ||
+		!Number.isSafeInteger(beforeSeq) || beforeSeq < 1)) {
+		throw new ApiError(400, "invalid_request");
+	}
 	const sinceSeq = Math.max(0, Number.parseInt(c.req.query("since_seq") ?? "0", 10) || 0);
 	const limit = Math.min(200, Math.max(1, Number.parseInt(c.req.query("limit") ?? "50", 10) || 50));
 
 	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
-	const res = await stub.listMessages(conversationId, sinceSeq, limit);
+	const res = await stub.listMessages(conversationId, sinceSeq, limit, before === undefined ? undefined : beforeSeq);
 	return c.json({ conversation_id: conversationId, ...res });
 });
 

@@ -9,6 +9,7 @@ export interface User {
 
 export interface Conversation {
 	is_hidden?: boolean;
+	hidden_through_seq?: number | null;
 	updated_at: number;
 	latest_seq: number;
 	last_read_seq: number;

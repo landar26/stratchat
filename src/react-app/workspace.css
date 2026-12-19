@@ -466,6 +466,12 @@ dialog footer,
 	flex-direction: column;
 	padding: 21px 22px 0;
 }
+.messages .older {
+	align-self: center;
+	flex: none;
+	margin-bottom: 12px;
+	font-size: 13px;
+}
 .message {
 	flex: none;
 	display: flex;

@@ -1,3 +1,4 @@
+import { measuredFetch } from "./network";
 import { failure } from "./i18n";
 
 export interface StoredSession {
@@ -33,7 +34,7 @@ async function renew(session: StoredSession): Promise<StoredSession | null> {
 	if (current.refreshToken !== session.refreshToken) return current;
 	if (!refreshing) {
 		refreshing = (async () => {
-			const ref = await fetch("/api/v1/auth/refresh", {
+			const ref = await measuredFetch("/api/v1/auth/refresh", {
 				method: "POST",
 				headers: { "Content-Type": "application/json" },
 				body: JSON.stringify({ refresh_token: session.refreshToken }),
@@ -71,7 +72,7 @@ export async function apiFetch<T = Record<string, unknown>>(
 		const headers: Record<string, string> = { Accept: "application/json" };
 		if (token) headers.Authorization = `Bearer ${token}`;
 		if (options.body !== undefined) headers["Content-Type"] = "application/json";
-		return fetch(path, {
+		return measuredFetch(path, {
 			method: options.method ?? (options.body !== undefined ? "POST" : "GET"),
 			headers,
 			body: options.body !== undefined ? JSON.stringify(options.body) : undefined,

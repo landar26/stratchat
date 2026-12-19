@@ -1,3 +1,5 @@
+import { useInbox } from "./useInbox";
+import { applyMessage, applyRead, mergeMessages } from "./chatSync";
 import { useOtpCooldown } from "./useOtpCooldown";
 import { useFriendsViewModel } from "./useFriendsViewModel";
 import { useCallback, useEffect, useReducer, useRef, useState } from "react";
@@ -74,141 +76,133 @@ export function useAppViewModel() {
 		setError(null);
 		void action().catch(report);
 	};
-	const refreshWorkspace = useCallback(async () => {
-		const [cRes, fRes] = await Promise.all([
-			apiFetch<{ conversations: Conversation[] }>("/api/v1/conversations"),
-			apiFetch<{
-				friends: FriendItem[];
-				incoming: FriendItem[];
-				outgoing: FriendItem[];
-			}>("/api/v1/friends"),
-		]);
-		setConversations(cRes.conversations);
-		route({
-			type: "hidden",
-			ids: cRes.conversations.filter((c) => c.is_hidden).map((c) => c.conversation_id),
+	const conversationsRef = useRef(conversations);
+	conversationsRef.current = conversations;
+	// Advance only through contiguous messages. A later live frame must not skip a failed gap fill.
+	const cursor = useRef(0);
+	const highestLive = useRef(0);
+	const refreshChats = useCallback(async () => {
+		const { conversations: rows } = await apiFetch<{ conversations: Conversation[] }>("/api/v1/conversations");
+		// A live message can overtake the HTTP response.
+		setConversations(current => {
+			const local = new Map(current.map(chat => [chat.conversation_id, chat]));
+			return rows.map(row => {
+				const newer = local.get(row.conversation_id);
+				if (!newer) return row;
+				if (newer.latest_seq > row.latest_seq) return { ...newer, members: row.members };
+				if (newer.last_read_seq > row.last_read_seq)
+					return applyRead([row], row.conversation_id, newer.last_read_seq)[0];
+				return row;
+			}).sort((a, b) => b.updated_at - a.updated_at);
 		});
-		setFriends(fRes.friends);
-		setOutgoing(fRes.outgoing);
-		setIncomingFriends(fRes.incoming);
 	}, []);
+	useEffect(() => {
+		route({ type: "hidden", ids: conversations.filter(c => c.is_hidden).map(c => c.conversation_id) });
+	}, [conversations]);
+	const refreshFriends = useCallback(async () => {
+		const data = await apiFetch<{ friends: FriendItem[]; incoming: FriendItem[]; outgoing: FriendItem[] }>("/api/v1/friends");
+		setFriends(data.friends);
+		setOutgoing(data.outgoing);
+		setIncomingFriends(data.incoming);
+	}, []);
+	const refreshWorkspace = useCallback(async () => {
+		await Promise.all([refreshChats(), refreshFriends()]);
+	}, [refreshChats, refreshFriends]);
 
 	useEffect(() => {
-		(async () => {
-			if (loadSession()) {
-				try {
-					const me = await apiFetch<{ user: User }>("/api/v1/auth/me");
-					setUser(me.user);
-					if (me.user.display_name) {
-						await refreshWorkspace();
-					}
-				} catch {
-					if (!loadSession()) setUser(null);
+		if (!loadSession()) return setLoading(false);
+		void apiFetch<{ user: User }>("/api/v1/auth/me")
+			.then(me => setUser(me.user))
+			.catch(report).finally(() => setLoading(false));
+	}, []);
+
+	const reading = useRef(new Map<string, { timer: number; seq: number }>());
+	const markRead = useCallback((id: string, seq: number) => {
+		if (!seq || active.current !== id || document.hidden) return;
+		if ((conversationsRef.current.find(c => c.conversation_id === id)?.last_read_seq ?? 0) >= seq) return;
+		const pending = reading.current.get(id);
+		if (pending) {
+			pending.seq = Math.max(pending.seq, seq);
+			return;
+		}
+		const timer = window.setTimeout(() => {
+			const seq = reading.current.get(id)?.seq;
+			reading.current.delete(id);
+			if (!seq) return;
+			void apiFetch<{ last_read_seq: number }>(`/api/v1/conversations/${id}/read`, {
+				body: { last_read_seq: seq },
+			}).then(r => setConversations(prev => applyRead(prev, id, r.last_read_seq))).catch(report);
+		}, 150);
+		reading.current.set(id, { timer, seq });
+	}, []);
+	useEffect(() => () => {
+		for (const entry of reading.current.values()) clearTimeout(entry.timer);
+		reading.current.clear();
+	}, []);
+	const pageRequests = useRef(new Map<string, Promise<void>>());
+	const history = useCallback(async (id: string, before?: number) => {
+		const key = id + ":" + (before ?? "sync");
+		const pending = pageRequests.current.get(key);
+		if (pending) return pending;
+		const request = (async () => {
+			let since = before ? 0 : cursor.current;
+			for (;;) {
+				const query = since ? `since_seq=${since}&limit=200` : `before_seq=${before ?? "latest"}&limit=50`;
+				const page = await apiFetch<{ messages: Message[]; latest_seq: number }>(
+					`/api/v1/conversations/${id}/messages?${query}`,
+				);
+				if (active.current !== id) return;
+				setMessages(prev => mergeMessages(prev.filter(m => m.conversation_id === id), page.messages));
+				if (before) return;
+				const next = page.messages.at(-1)?.seq ?? since;
+				cursor.current = Math.max(cursor.current, next);
+				if (next <= since || cursor.current >= Math.max(page.latest_seq, highestLive.current)) {
+					markRead(id, cursor.current);
+					return;
 				}
+				since = cursor.current;
 			}
-			setLoading(false);
 		})();
-	}, [refreshWorkspace]);
-
-	const history = useCallback(async (id: string) => {
-		let since = 0;
-		const items: Message[] = [];
-		for (;;) {
-			const page = await apiFetch<{ messages: Message[]; latest_seq: number }>(
-				`/api/v1/conversations/${id}/messages?since_seq=${since}&limit=200`,
-			);
-			if (active.current !== id) return;
-			items.push(...page.messages);
-			since = items.at(-1)?.seq ?? 0;
-			if (!page.messages.length || since >= page.latest_seq) break;
-		}
-		setMessages((current) => [...items, ...current.filter((m) => m.conversation_id === id && m.seq > since)]);
-		if (since && !document.hidden) {
-			await apiFetch(`/api/v1/conversations/${id}/read`, {
-				body: { last_read_seq: since },
-			});
-			setConversations((prev) =>
-				prev.map((c) => (c.conversation_id === id && c.latest_seq <= since ? { ...c, unread_count: 0 } : c)),
-			);
-		}
-	}, []);
+		pageRequests.current.set(key, request);
+		try { await request; } finally { pageRequests.current.delete(key); }
+	}, [markRead]);
 	useEffect(() => {
+		cursor.current = highestLive.current = 0;
 		setMessages([]);
 		if (visibleId && user) void history(visibleId).catch(report);
 	}, [visibleId, user, history]);
 	useEffect(() => setReply(null), [activeConvId]);
-	useEffect(() => {
-		if (!user?.display_name) return;
-		let socket: WebSocket | undefined;
-		let cancelled = false;
-		let retry: number | undefined;
-		let update: number | undefined;
-		const sync = () => {
-			if (active.current) void history(active.current).catch(report);
-			void refreshWorkspace().catch(report);
-		};
-		const connect = async () => {
-			try {
-				await apiFetch("/api/v1/auth/me");
-				const session = loadSession();
-				if (!session || cancelled) return;
-				const url = new URL("/api/v1/inbox/ws", location.href);
-				url.protocol = location.protocol === "https:" ? "wss:" : "ws:";
-				url.searchParams.set("token", session.accessToken);
-				socket = new WebSocket(url);
-				socket.onopen = sync;
-				socket.onmessage = (e) => {
-					if (e.data === "pong" || cancelled) return;
-					const { event, payload } = JSON.parse(e.data);
-					if (event === "inbox.connected") return;
-					if (event === "session.revoked") {
-						if (loadSession()?.sessionId === session.sessionId) {
-							saveSession(null);
-							location.reload();
-						}
-						return;
-					}
-					if (event === "message.created") {
-						const msg = payload as Message;
-						if (msg.conversation_id === active.current) {
-							setMessages((prev) =>
-								[...prev.filter((m) => m.message_id !== msg.message_id), msg].sort((a, b) => a.seq - b.seq),
-							);
-							if (!document.hidden && event === "message.created")
-								void apiFetch(`/api/v1/conversations/${msg.conversation_id}/read`, {
-									body: { last_read_seq: msg.seq },
-								}).catch(report);
-						}
-					}
-					clearTimeout(update);
-					update = window.setTimeout(() => {
-						void refreshWorkspace().catch(report);
-					}, 250);
-				};
-				socket.onclose = () => {
-					if (!cancelled) retry = window.setTimeout(connect, 1800);
-				};
-			} catch (e) {
-				if (cancelled) return;
-				if (!loadSession()) {
-					setUser(null);
-					route({ type: "reset" });
-				} else retry = window.setTimeout(connect, 3000);
-			}
-		};
-		void connect();
-		const visible = () => {
-			if (!document.hidden) sync();
-		};
-		document.addEventListener("visibilitychange", visible);
-		return () => {
-			cancelled = true;
-			clearTimeout(retry);
-			clearTimeout(update);
-			socket?.close();
-			document.removeEventListener("visibilitychange", visible);
-		};
-	}, [user, refreshWorkspace, history]);
+
+	// An inbox echo confirms a send even if the HTTP response is lost.
+	const unconfirmed = useRef(new Set<string>());
+	const receive = (msg: Message) => {
+		if (!user) return;
+		if (msg.sender_id === user.user_id) unconfirmed.current.delete(msg.client_msg_id);
+		const chat = conversationsRef.current.find(c => c.conversation_id === msg.conversation_id);
+		if (!chat) void refreshChats().catch(report);
+		setConversations(prev => applyMessage(prev, msg, user.user_id));
+		if (msg.conversation_id !== active.current) return;
+		highestLive.current = Math.max(highestLive.current, msg.seq);
+		if (msg.seq === cursor.current + 1) cursor.current = msg.seq;
+		else if (msg.seq > cursor.current) void history(msg.conversation_id).catch(report);
+		setMessages(prev => mergeMessages(prev, [msg]));
+		if (msg.seq === cursor.current) markRead(msg.conversation_id, msg.seq);
+	};
+	const sync = () => {
+		if (active.current) void history(active.current).catch(report);
+		void refreshWorkspace().catch(report);
+	};
+	useInbox(user?.display_name ? user.user_id : undefined, {
+		sync,
+		event(event, payload) {
+			if (event === "message.created") return receive(payload as Message);
+			if (event === "conversation.read") {
+				const { conversation_id, last_read_seq } = payload as { conversation_id: string; last_read_seq: number };
+				setConversations(prev => applyRead(prev, conversation_id, last_read_seq));
+			} else if (event.startsWith("friend.")) void refreshFriends().catch(report);
+			else if (event.startsWith("conversation.")) void refreshChats().catch(report);
+		},
+	});
 	async function handleSendOtp() {
 		if (sending.current || cooling() || !email.trim()) return;
 		sending.current = true;
@@ -250,9 +244,6 @@ export function useAppViewModel() {
 				userId: res.user.user_id,
 			});
 			setUser(res.user);
-			if (res.user.display_name) {
-				await refreshWorkspace();
-			}
 		} catch (err) {
 			report(err);
 		}
@@ -268,7 +259,6 @@ export function useAppViewModel() {
 				},
 			});
 			setUser(res.user);
-			await refreshWorkspace();
 		} catch (err) {
 			report(err);
 		}
@@ -313,19 +303,23 @@ export function useAppViewModel() {
 	}
 
 	async function sendMessage(content: string, extra: Record<string, string> = {}) {
-		const sent = await apiFetch<{ message: Message }>(`/api/v1/conversations/${activeConvId}/messages`, {
-			body: {
-				client_msg_id: `web_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
-				content,
-				...extra,
-			},
-		});
-		if (active.current === activeConvId)
-			setMessages((prev) =>
-				prev.some((m) => m.message_id === sent.message.message_id)
-					? prev
-					: [...prev, sent.message].sort((a, b) => a.seq - b.seq),
-			);
+		if (!activeConvId || !user) return;
+		const id = "web_" + crypto.randomUUID();
+		unconfirmed.current.add(id);
+		if (active.current === activeConvId) setMessages(prev => mergeMessages(prev, [{
+			conversation_id: activeConvId, sender_id: user.user_id, sender_type: "user",
+			message_id: id, client_msg_id: id, seq: 0, created_at: Date.now(), type: "text", content, ...extra,
+		}]));
+		try {
+			const sent = await apiFetch<{ message: Message }>(`/api/v1/conversations/${activeConvId}/messages`, {
+				body: { client_msg_id: id, content, ...extra },
+			});
+			receive(sent.message);
+		} catch (error) {
+			if (!unconfirmed.current.delete(id)) return;
+			setMessages(prev => prev.filter(m => m.seq || m.client_msg_id !== id));
+			throw error;
+		}
 	}
 	async function handleSendMessage() {
 		if (!activeConvId || !draft.trim()) return;

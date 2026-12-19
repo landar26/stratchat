@@ -487,6 +487,21 @@ async function main() {
 		}
 	});
 
+	await test("Latest and older pages are ordered, exclusive and compatible with delta sync", async () => {
+		const page = (cursor: string) => api<{ messages: { seq: number }[]; latest_seq: number }>(
+			`/api/v1/conversations/${groupId}/messages?limit=2&${cursor}`, { token: alice.access_token },
+		);
+		const latest = await page("before_seq=latest");
+		assert.equal(latest.data.latest_seq, 5);
+		assert.deepEqual(latest.data.messages.map(m => m.seq), [4, 5]);
+		assert.deepEqual((await page("before_seq=4")).data.messages.map(m => m.seq), [2, 3]);
+		assert.deepEqual((await page("before_seq=2")).data.messages.map(m => m.seq), [1]);
+		assert.deepEqual((await page("before_seq=1")).data.messages, []);
+		assert.deepEqual((await page("since_seq=2")).data.messages.map(m => m.seq), [3, 4]);
+		assert.equal((await page("before_seq=2&since_seq=1")).status, 400);
+		assert.equal((await page("before_seq=-1")).status, 400);
+	});
+
 	await test("Remove a conversation only for me, restore it, and resurface on new messages", async () => {
 		const token = alice.access_token;
 		const group = await api<{ conversation_id: string }>("/api/v1/conversations/groups", {
