@@ -1,6 +1,6 @@
 import { t } from "./i18n";
 import type { WorkspaceModel } from "./useAppViewModel";
-import { useEffect, useLayoutEffect, useRef } from "react";
+import { useLayoutEffect, useRef } from "react";
 import Markdown from "react-markdown";
 import { chatTitle, metaOf, type Conversation, type User, type Message } from "./models";
 import { Avatar, Badge, Icon, Inbox, Menu, chatTime } from "./WorkspaceUI";
@@ -57,7 +57,7 @@ function ChatMessage({
 				{groupLabel && (
 					<div className="sender">
 						<strong>{label}</strong>
-						<time>{chatTime(m.created_at)}</time>
+						<time>{m.seq ? chatTime(m.created_at) : t("发送中…")}</time>
 					</div>
 				)}
 				{typeof meta.quote === "string" && <div className="quote">{meta.quote}</div>}
@@ -73,9 +73,10 @@ function ChatMessage({
 				) : (
 					<div className="bubble">{m.type === "markdown" ? <Report text={m.content} /> : m.content}</div>
 				)}
-				{!groupLabel && <time>{chatTime(m.created_at)}</time>}
+				{!groupLabel && <time>{m.seq ? chatTime(m.created_at) : t("发送中…")}</time>}
 			</div>
 			<button
+				disabled={!m.seq}
 				className="icon reply"
 				title={t("引用回复")}
 				aria-label={t("引用回复")}
@@ -125,9 +126,37 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 		field.style.height = "auto";
 		field.style.height = field.scrollHeight + "px";
 	}, [draft, activeConvId]);
-	useEffect(() => {
-		end.current?.scrollIntoView({ block: "end" });
-	}, [messages.length, activeConvId]);
+	const log = useRef<HTMLDivElement>(null);
+	const anchor = useRef<HTMLElement | null>(null);
+	const position = useRef(0);
+	const first = messages[0];
+	const last = messages.at(-1);
+	const older = () => {
+		const row = log.current?.querySelector<HTMLElement>(".message");
+		if (!row || !first || first.seq <= 1 || anchor.current || first.conversation_id !== activeConvId) return;
+		anchor.current = row;
+		position.current = row.getBoundingClientRect().top;
+		run(async () => {
+			try { await history(first.conversation_id, first.seq); }
+			catch (error) {
+				if (anchor.current === row) anchor.current = null;
+				throw error;
+			}
+		});
+	};
+	useLayoutEffect(() => {
+		const saved = anchor.current;
+		if (saved && log.current && saved.isConnected) {
+			log.current.scrollTop += saved.getBoundingClientRect().top - position.current;
+		}
+		anchor.current = null;
+	}, [first?.seq, activeConvId]);
+	const atBottom = useRef(true);
+	useLayoutEffect(() => { atBottom.current = true; }, [activeConvId]);
+	useLayoutEffect(() => {
+		if (atBottom.current || last?.sender_id === user.user_id)
+			end.current?.scrollIntoView({ block: "end" });
+	}, [last?.client_msg_id, activeConvId]);
 
 	return (
 		<>
@@ -254,12 +283,20 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 								</button>
 							</Menu>
 						</header>
-						<div className="messages" role="log" aria-label={t("聊天消息")}>
+						<div className="messages" role="log" ref={log} aria-label={t("聊天消息")}
+							onScroll={({ currentTarget: el }) => {
+								if (anchor.current) position.current = anchor.current.getBoundingClientRect().top;
+								atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+								if (el.scrollTop < 32 && !atBottom.current) older();
+							}}>
+							{first && first.seq > 1 && (
+								<button className="older" onClick={older}>{t("加载更早消息")}</button>
+							)}
 							{messages
 								.filter((m) => m.conversation_id === activeConvId)
 								.map((m) => (
 									<ChatMessage
-										key={m.message_id}
+										key={m.client_msg_id}
 										m={m}
 										activeConv={activeConv}
 										user={user}

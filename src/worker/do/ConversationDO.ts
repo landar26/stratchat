@@ -171,19 +171,20 @@ export class ConversationDO extends Server<Env> {
 		}
 	}
 
-	private queryMessages(conversationId: string, sinceSeq: number, limit: number): ConversationMessage[] {
+	private queryMessages(conversationId: string, cursor: number, limit: number, older = false): ConversationMessage[] {
 		const safeLimit = Math.min(Math.max(1, limit), MAX_SYNC_BATCH);
 		const rows = this.ctx.storage.sql
 			.exec<MessageRow>(
 				`SELECT seq, message_id, client_msg_id, sender_id, type, content, metadata_json, created_at
 				 FROM messages
-				 WHERE seq > ?
-				 ORDER BY seq ASC
+				 WHERE seq ${older ? "<" : ">"} ?
+				 ORDER BY seq ${older ? "DESC" : "ASC"}
 				 LIMIT ?`,
-				sinceSeq,
+				cursor,
 				safeLimit,
 			)
 			.toArray();
+		if (older) rows.reverse();
 		return rows.map((r) => this.toMessage(r, conversationId));
 	}
 
@@ -191,12 +192,13 @@ export class ConversationDO extends Server<Env> {
 		conversationId: string,
 		sinceSeq = 0,
 		limit = 50,
+		beforeSeq?: number,
 	): Promise<{ latest_seq: number; messages: ConversationMessage[] }> {
 		this.ensureSchema();
 		const cid = this.getConversationId(conversationId);
 		return {
 			latest_seq: this.getLatestSeq(),
-			messages: this.queryMessages(cid, sinceSeq, limit),
+			messages: this.queryMessages(cid, beforeSeq ?? sinceSeq, limit, beforeSeq !== undefined),
 		};
 	}
 

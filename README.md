@@ -20,4 +20,14 @@ Web 默认按浏览器的语言偏好匹配简体中文、繁体中文或英文�
 
 D1 保存用户、登录会话、验证码、好友关系、会话和成员。每个会话的 ConversationDO 保存消息和已读游标。客户端用 client_msg_id 重试发送，用 seq 拉取增量。UserInboxDO 将会话更新分发到用户的各个设备。附件由 R2 存储。
 
-首次部署使用新的 D1 与 Worker 命名空间，按顺序应用 `migrations/` 下的迁移，并使用 `im-v1` Durable Objects 基线。已有 IM 基线库只需追加 `0002_device_language.sql`，无需清空用户数据。配置实际的数据库 ID、R2 桶、签名凭据和 Web 来源的 CORS。生产环境关闭开发验证码，按需配置 APNs 并在真机验证后台通知。
+首次部署使用新的 D1 与 Worker 命名空间，按顺序应用 `migrations/` 下的迁移，并使用 `im-v1` Durable Objects 基线。已有 IM 基线库按顺序补齐尚未应用的迁移，包括 `0002_device_language.sql` 和 `0003_inbox_presence.sql`，无需清空用户数据。配置实际的数据库 ID、R2 桶、签名凭据和 Web 来源的 CORS。生产环境关闭开发验证码，按需配置 APNs 并在真机验证后台通知。
+
+## 分页和网络诊断
+
+先部署支持分页的 Worker，再更新客户端。`GET /api/v1/conversations/{id}/messages` 的三种查询均按消息序号升序返回。
+
+- `before_seq=latest&limit=50` 读取最近 50 条。
+- `before_seq=56&limit=50` 读取第 56 条之前的最多 50 条，不包含第 56 条。
+- `since_seq=105&limit=200` 从第 106 条开始补齐，直至到达 `latest_seq`。同一请求不能同时使用两个游标。
+
+Web 控制台执行 `window.stratChatNetworkStats()` 可查看当前页面的 API 请求和收件箱握手统计。原生 Core 的 `snapshot` 命令返回 `network_stats`，包括 HTTP、收件箱连接和会话连接。次数、成功率和平均毫秒数只保存在内存中。Web HTTP 耗时统计到响应头，Core HTTP 耗时包含响应体，原生重连耗时包含重试等待。两端均不统计 R2 直传耗时。比对网络时，在同一客户端、同一版本和相同消息量下分别测试。
