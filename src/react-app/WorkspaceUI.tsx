@@ -89,7 +89,7 @@ export function chatTime(timestamp: number) {
 		});
 	today.setDate(today.getDate() - 1);
 	return date.toDateString() === today.toDateString()
-		? t("昨天")
+		? t("common.yesterday")
 		: date.toLocaleDateString(locale(), { month: "2-digit", day: "2-digit" });
 }
 
@@ -127,7 +127,7 @@ export function Sheet({
 		>
 			<header>
 				<h2 id={id}>{title}</h2>
-				<button className="icon" type="button" aria-label={t("关闭")} disabled={busy} onClick={close}>
+				<button className="icon" type="button" aria-label={t("common.close")} disabled={busy} onClick={close}>
 					<Icon name="close" />
 				</button>
 			</header>
@@ -135,7 +135,7 @@ export function Sheet({
 			<footer>
 				{footer ?? (
 					<button className="primary" onClick={close}>
-						{t("完成")}
+						{t("common.done")}
 					</button>
 				)}
 			</footer>
@@ -214,7 +214,7 @@ export function Inbox({ children }: { children: ReactNode }) {
 			<div
 				className="divider"
 				role="separator"
-				aria-label={t("会话列表宽度")}
+				aria-label={t("chat.listWidth")}
 				aria-orientation="vertical"
 				aria-valuemin={245}
 				aria-valuemax={400}

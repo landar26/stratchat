@@ -17,7 +17,7 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 	} = model;
 	return (
 		<>
-			<h3>{t("添加好友")}</h3>
+			<h3>{t("friends.add")}</h3>
 			<form
 				className="inline"
 				onSubmit={(e) => {
@@ -27,19 +27,19 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 			>
 				<input
 					type="email"
-					placeholder={t("输入好友的完整邮箱")}
+					placeholder={t("friends.emailPlaceholder")}
 					value={friendEmail}
 					onChange={(e) => {
 						changeEmail(e.target.value);
 					}}
 				/>
 				<button className="primary" disabled={!friendEmail.trim()}>
-					{t("搜索")}
+					{t("common.search")}
 				</button>
 			</form>
 			{found && (
 				<div className="list">
-					{!found.length && <p className="empty">{t("未找到用户")}</p>}
+					{!found.length && <p className="empty">{t("error.user_missing")}</p>}
 					{found.map((u) => (
 						<div className="row" key={u.user_id}>
 							<Avatar size={36} src={u.avatar_url} name={u.display_name || u.email || ""} />
@@ -48,9 +48,9 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 								<small>{u.email}</small>
 							</div>
 							{friends.some((f) => f.user.user_id === u.user_id) ? (
-								<button onClick={() => startChat(u.user_id)}>{t("私聊")}</button>
+								<button onClick={() => startChat(u.user_id)}>{t("chat.directMessage")}</button>
 							) : (
-								<button onClick={() => inviteFriend(u.user_id)}>{t("发送申请")}</button>
+								<button onClick={() => inviteFriend(u.user_id)}>{t("friends.sendRequest")}</button>
 							)}
 						</div>
 					))}
@@ -58,7 +58,7 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 			)}
 			{incomingFriends.length > 0 && (
 				<>
-					<h3>{t("好友申请")}</h3>
+					<h3>{t("friends.requests")}</h3>
 					<div className="list">
 						{incomingFriends.map((r) => (
 							<div className="row" key={r.friendship_id}>
@@ -73,7 +73,7 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 										className={decision === "accept" ? "primary" : "danger"}
 										onClick={() => decide(r.friendship_id, decision)}
 									>
-										{decision === "accept" ? t("同意") : t("拒绝")}
+										{decision === "accept" ? t("common.accept") : t("common.decline")}
 									</button>
 								))}
 							</div>
@@ -81,9 +81,9 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 					</div>
 				</>
 			)}
-			<h3>{t("好友 · %@", friends.length)}</h3>
+			<h3>{t("friends.countHeader", friends.length)}</h3>
 			<div className="list">
-				{!friends.length && <p className="empty">{t("暂无好友")}</p>}
+				{!friends.length && <p className="empty">{t("friends.empty")}</p>}
 				{friends.map((f) => (
 					<button className="row" key={f.friendship_id} onClick={() => startChat(f.user.user_id)}>
 						<Avatar src={f.user.avatar_url} name={f.user.display_name || f.user.email || ""} size={38} />
@@ -97,13 +97,13 @@ export function FriendsView({ model }: { model: WorkspaceModel["contacts"] }) {
 			</div>
 			{outgoing.length > 0 && (
 				<>
-					<h3>{t("已发送申请")}</h3>
+					<h3>{t("friends.sentRequests")}</h3>
 					<div className="list">
 						{outgoing.map((f) => (
 							<div className="row" key={f.friendship_id}>
 								<Avatar src={f.user.avatar_url} name={f.user.display_name || f.user.email || ""} size={34} />
 								<strong>{f.user.display_name || f.user.email}</strong>
-								<small>{t("等待通过")}</small>
+								<small>{t("friends.pending")}</small>
 							</div>
 						))}
 					</div>

@@ -557,6 +557,49 @@ async function main() {
 		}
 	});
 
+	const fetchMedia = (url: string, init?: RequestInit) => {
+		const base = new URL(BASE);
+		if (["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) {
+			assert.equal(new URL(url).origin, base.origin, "Local media URL must target the test Worker");
+			return fetch(url, { ...init, redirect: "error" });
+		}
+		return fetch(url, init);
+	};
+
+	await test("R2 preview is separate, size limited and verified before delivery", async () => {
+		const token = alice.access_token;
+		const jpeg = readFileSync(new URL("./fixtures/avatar.jpg", import.meta.url));
+		const video = "video bytes";
+		const body = { conversation_id: groupId, size: video.length, name: "clip.mp4", thumbnail_size: jpeg.length };
+		const path = "/api/v1/media/upload";
+		assert.equal((await api(path, { token, body: { ...body, thumbnail_size: 98305 } })).status, 400);
+		type Target = { key: string; url: string; size: number };
+		const sign = await api<Target & { thumbnail: Target }>(path, { token, body });
+		assert.equal(sign.status, 200);
+		const { key, url, thumbnail } = sign.data;
+		assert.equal(thumbnail.key, key + ".thumb.jpg");
+		assert.equal(thumbnail.size, jpeg.length);
+		assert.ok((await fetchMedia(url, { method: "PUT", body: video })).ok);
+		const send = async (preview: { key: string; size: number }) =>
+			(await api("/api/v1/conversations/" + groupId + "/messages", {
+				token, body: {
+					client_msg_id: "preview_" + crypto.randomUUID(), type: "media", content: body.name,
+					metadata_json: JSON.stringify({ key, name: body.name, size: body.size, duration: 2, thumbnail: preview }),
+				},
+			})).status;
+		const preview = { key: thumbnail.key, size: jpeg.length };
+		assert.equal(await send(preview), 400);
+		assert.ok((await fetchMedia(thumbnail.url, { method: "PUT", body: jpeg })).ok);
+		assert.equal(await send({ key, size: video.length }), 400);
+		assert.equal(await send({ ...preview, size: jpeg.length + 1 }), 400);
+		assert.equal(await send(preview), 201);
+		const link = await api<{ url: string }>("/api/v1/media/download", {
+			token: bob.access_token, body: { key: thumbnail.key },
+		});
+		assert.equal(link.status, 200);
+		assert.deepEqual(Buffer.from(await (await fetchMedia(link.data.url)).arrayBuffer()), jpeg);
+	});
+
 	await test("R2 direct transfer, attachment delivery and private download", async () => {
 		const token = alice.access_token;
 		const payload = "StratChat test";
@@ -569,14 +612,6 @@ async function main() {
 			},
 		});
 		assert.equal(sign.status, 200);
-		const fetchMedia = (url: string, init?: RequestInit) => {
-			const base = new URL(BASE);
-			if (["127.0.0.1", "localhost", "[::1]"].includes(base.hostname)) {
-				assert.equal(new URL(url).origin, base.origin, "Local media URL must target the test Worker");
-				return fetch(url, { ...init, redirect: "error" });
-			}
-			return fetch(url, init);
-		};
 		const uploaded = await fetchMedia(sign.data.url, {
 			method: "PUT",
 			body: payload,
@@ -601,6 +636,15 @@ async function main() {
 		const downloaded = await fetchMedia(link.data.url);
 		assert.equal(downloaded.status, 200);
 		assert.equal(await downloaded.text(), payload);
+		for (const [range, start, end] of [["0-1", 0, 1], ["4-", 4, 13], ["-3", 11, 13], ["9-99", 9, 13]] as const) {
+			const part = await fetchMedia(link.data.url, { headers: { Range: "bytes=" + range } });
+			assert.equal(part.status, 206);
+			assert.equal(part.headers.get("content-range"), `bytes ${start}-${end}/${payload.length}`);
+			assert.equal(await part.text(), payload.slice(start, end + 1));
+		}
+		const invalid = await fetchMedia(link.data.url, { headers: { Range: "bytes=99-" } });
+		assert.equal(invalid.status, 416);
+		assert.equal(invalid.headers.get("content-range"), "bytes */" + payload.length);
 		assert.equal((await api("/api/v1/media/download", { body: { key: file.key } })).status, 401);
 		assert.equal(
 			(

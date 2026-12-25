@@ -60,6 +60,7 @@ app.get("/.well-known/apple-app-site-association", (c) => {
 });
 
 app.get("/u/invite", (c) => c.redirect("/web/u/invite"));
+app.get("/u/group", (c) => c.redirect("/web/u/group"));
 
 // Authenticated UserInbox WebSocket endpoint
 app.get("/api/v1/inbox/ws", requireUser, async (c) => {

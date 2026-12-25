@@ -67,3 +67,46 @@ export function extractBearer(request: Request): string | null {
 	const url = new URL(request.url);
 	return url.searchParams.get("token");
 }
+
+const GROUP_INVITE_TTL_SEC = 7 * 24 * 60 * 60;
+
+export async function signGroupInviteToken(
+	secret: string,
+	conversationId: string,
+	inviterId: string,
+): Promise<{ code: string; expiresAt: number }> {
+	const nowSec = Math.floor(Date.now() / 1000);
+	const expSec = nowSec + GROUP_INVITE_TTL_SEC;
+	const code = await new SignJWT({
+		kind: "group_invite",
+		cid: conversationId,
+		by: inviterId,
+	})
+		.setProtectedHeader({ alg: "HS256" })
+		.setIssuedAt(nowSec)
+		.setExpirationTime(expSec)
+		.sign(secretKey(secret));
+	return { code, expiresAt: expSec * 1000 };
+}
+
+export async function verifyGroupInviteToken(
+	secret: string,
+	code: string | null | undefined,
+): Promise<{ conversationId: string; inviterId: string } | null> {
+	if (!code) return null;
+	try {
+		const { payload } = await jwtVerify(code, secretKey(secret), {
+			algorithms: ["HS256"],
+		});
+		if (
+			payload.kind !== "group_invite" ||
+			typeof payload.cid !== "string" ||
+			typeof payload.by !== "string"
+		) {
+			return null;
+		}
+		return { conversationId: payload.cid, inviterId: payload.by };
+	} catch {
+		return null;
+	}
+}

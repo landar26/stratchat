@@ -1,3 +1,4 @@
+import { makePreview, thumbnailFor } from "./mediaPreview";
 import { isMedia, mediaCache } from "./mediaCache";
 import { useInbox } from "./useInbox";
 import { applyMessage, applyRead, mergeMessages, HistoryCache, historyQuery } from "./chatSync";
@@ -11,6 +12,8 @@ import { initialRoute, navigate } from "./router";
 
 const friendInvite =
 	location.pathname === "/web/u/invite" ? new URLSearchParams(location.hash.slice(1)).get("email") : null;
+const groupInviteCode =
+	location.pathname === "/web/u/group" ? new URLSearchParams(location.hash.slice(1)).get("code") : null;
 
 export function useAppViewModel() {
 	const language = useLanguage();
@@ -54,6 +57,9 @@ export function useAppViewModel() {
 
 	const [removal, setRemoval] = useState<Conversation | null>(null);
 	const [removing, setRemoving] = useState(false);
+	const [groupInviteCopied, setGroupInviteCopied] = useState(false);
+	const groupInviteHandled = useRef(false);
+	useEffect(() => setGroupInviteCopied(false), [group, activeConvId]);
 
 	const [outgoing, setOutgoing] = useState<FriendItem[]>([]);
 	const [uploading, setUploading] = useState(false);
@@ -64,7 +70,7 @@ export function useAppViewModel() {
 	const [search, setSearch] = useState("");
 
 	const active = useRef(activeConvId);
-	const visibleId = tab === "chats" ? activeConvId : null;
+	const visibleId = activeConvId;
 	active.current = visibleId;
 	useEffect(() => {
 		setError(null);
@@ -118,6 +124,18 @@ export function useAppViewModel() {
 			.then(me => setUser(me.user))
 			.catch(report).finally(() => setLoading(false));
 	}, []);
+	useEffect(() => {
+		if (!groupInviteCode || groupInviteHandled.current || !user?.display_name) return;
+		groupInviteHandled.current = true;
+		window.history.replaceState(null, "", "/web/");
+		run(async () => {
+			const res = await apiFetch<{ conversation_id: string }>("/api/v1/conversations/groups/join", {
+				body: { code: groupInviteCode },
+			});
+			await refreshChats();
+			route({ type: "chat", id: res.conversation_id });
+		});
+	}, [user?.display_name, refreshChats]);
 
 	const reading = useRef(new Map<string, { timer: number; seq: number }>());
 	const markRead = useCallback((id: string, seq: number) => {
@@ -281,48 +299,49 @@ export function useAppViewModel() {
 		}
 	}
 
-	async function download(key: string, name: string, size: number) {
+	const loadFile = useCallback(async (key: string, name: string, size: number) => {
 		const session = loadSession();
 		if (!session || session.userId !== user?.user_id) return;
 		const fetchFile = async () => {
 			const { url } = await apiFetch<{ url: string }>("/api/v1/media/download", { body: { key } });
 			const response = await fetch(url, { credentials: "omit" });
-			if (response.status !== 200) throw new Error(t("文件下载失败，请重试"));
+			if (response.status !== 200) throw new Error(t("media.downloadFailed"));
 			return response.blob();
 		};
 		const blob = isMedia(name, size) ? await mediaCache(session).get(key, size, fetchFile) : await fetchFile();
 		const current = loadSession();
 		if (current?.userId !== session.userId || current.sessionId !== session.sessionId) return;
-		const link = document.createElement("a");
-		link.href = URL.createObjectURL(blob);
-		link.download = name;
-		link.click();
-		setTimeout(() => URL.revokeObjectURL(link.href), 30000);
-	}
+		return blob;
+	}, [user?.user_id]);
 
 	async function upload(file: File) {
 		if (!activeConvId || uploading) return;
-		if (!file.size || file.size > 50 * 1024 * 1024) throw new Error(t("请选择不超过 50 MB 的非空文件"));
+		if (!file.size || file.size > 50 * 1024 * 1024) throw new Error(t("error.invalid_size"));
 		const session = loadSession();
 		if (!session || session.userId !== user?.user_id) return;
 		setUploading(true);
 		try {
 			const { size, name } = file;
-			const { url, key } = await apiFetch<{ url: string; key: string }>("/api/v1/media/upload", {
-				body: { conversation_id: activeConvId, size, name },
+			const { jpeg, duration } = await makePreview(file);
+			const activeSession = loadSession();
+			if (activeSession?.userId !== session.userId || activeSession.sessionId !== session.sessionId) return;
+			type Target = { url: string; key: string };
+			const { url, key, thumbnail: target } = await apiFetch<Target & { thumbnail?: Target & { size: number } }>("/api/v1/media/upload", {
+				body: { conversation_id: activeConvId, size, name, thumbnail_size: jpeg?.size },
 			});
-			const put = await fetch(url, {
-				method: "PUT",
-				body: file,
-				credentials: "omit",
-			});
-			if (!put.ok) throw new Error(t("文件上传失败，请重试"));
+			const put = async (url: string, body: Blob) => {
+				const response = await fetch(url, { method: "PUT", body, credentials: "omit" });
+				if (!response.ok) throw new Error(t("media.uploadFailed"));
+			};
+			const thumbnail = jpeg && thumbnailFor(key, target);
+			await Promise.all([put(url, file), jpeg && thumbnail && target && put(target.url, jpeg)]);
 			const current = loadSession();
 			if (current?.userId !== session.userId || current.sessionId !== session.sessionId) return;
+			if (thumbnail && jpeg) void mediaCache(session).store(thumbnail.key, jpeg);
 			if (isMedia(name, size)) void mediaCache(session).store(key, file);
 			await sendMessage(name, {
 				type: "media",
-				metadata_json: JSON.stringify({ key, size, name }),
+				metadata_json: JSON.stringify({ key, size, name, thumbnail, duration }),
 			});
 		} finally {
 			setUploading(false);
@@ -402,13 +421,14 @@ export function useAppViewModel() {
 			error,
 		} as const;
 
-	const activeConv =
-		tab === "chats" ? conversations.find((c) => c.conversation_id === activeConvId) : undefined;
+	const activeConv = activeConvId
+		? conversations.find((c) => c.conversation_id === activeConvId)
+		: undefined;
 	const name = user.display_name;
 	const tabs = [
-		["chats", t("消息"), conversations.reduce((sum, c) => sum + c.unread_count, 0)],
-		["friends", t("联系人"), incomingFriends.length],
-		["settings", t("设置"), 0],
+		["chats", t("nav.chats"), conversations.reduce((sum, c) => sum + c.unread_count, 0)],
+		["friends", t("nav.contacts"), incomingFriends.length],
+		["settings", t("nav.settings"), 0],
 	] as const;
 	const query = search.trim().toLowerCase();
 	const friendEmails = new Map(friends.map(({ user }) => [user.user_id, user.email?.toLowerCase()]));
@@ -430,7 +450,7 @@ export function useAppViewModel() {
 		? [
 				...friends.map((f) => ({
 					id: f.user.user_id,
-					label: f.user.display_name || f.user.email || t("好友"),
+					label: f.user.display_name || f.user.email || t("friends.title"),
 					email: f.user.email,
 					avatar: f.user.avatar_url,
 				})),
@@ -444,13 +464,19 @@ export function useAppViewModel() {
 	const selectChat = (id: string) => {
 		const show = () => route({ type: "chat", id });
 		if (conversations.some((c) => c.conversation_id === id && c.is_hidden)) {
+			setConversations((prev) =>
+				prev.map((c) => (c.conversation_id === id ? { ...c, is_hidden: false } : c)),
+			);
+			setSearch("");
+			show();
 			run(async () => {
-				await apiFetch("/api/v1/conversations/" + id + "/visibility", {
-					body: { hidden: false },
-				});
-				await refreshWorkspace();
-				setSearch("");
-				show();
+				try {
+					await apiFetch("/api/v1/conversations/" + id + "/visibility", {
+						body: { hidden: false },
+					});
+				} finally {
+					await refreshChats().catch(() => {});
+				}
 			});
 		} else show();
 	};
@@ -468,15 +494,24 @@ export function useAppViewModel() {
 				await refreshWorkspace();
 			}
 		});
-	const startChat = (id: string) =>
+	const startChat = (id: string) => {
+		const existing = conversations.find(
+			(c) => c.type === "dm_human" && c.members.some((m) => m.principal_id === id),
+		);
+		if (existing) {
+			setSearch("");
+			selectChat(existing.conversation_id);
+			return;
+		}
 		run(async () => {
 			const dm = await apiFetch<{ conversation_id: string }>("/api/v1/conversations/dm", {
 				body: { peer_user_id: id },
 			});
-			await refreshWorkspace();
+			await refreshChats();
 			setSearch("");
 			selectChat(dm.conversation_id);
 		});
+	};
 	const loggedOut = () =>
 		run(async () => {
 			await apiFetch("/api/v1/auth/logout", { method: "POST" }).catch(() => {});
@@ -484,15 +519,42 @@ export function useAppViewModel() {
 			location.replace("/");
 		});
 	const groupChat = group === "invite" ? activeConv : undefined;
+	const isGroupOwner = Boolean(
+		groupChat?.members.some((m) => m.principal_id === user.user_id && m.role === "owner"),
+	);
 	const availableFriends = friends.filter(
 		(f) => !groupChat?.members.some((m) => m.principal_id === f.user.user_id),
 	);
+	const renameGroup = (title: string) => {
+		if (!groupChat || !isGroupOwner) return;
+		const trimmed = title.trim();
+		if (!trimmed || trimmed === groupChat.title) return;
+		run(async () => {
+			await apiFetch(`/api/v1/conversations/${groupChat.conversation_id}`, {
+				method: "PATCH",
+				body: { title: trimmed },
+			});
+			await refreshChats();
+		});
+	};
+	const copyGroupInviteLink = () => {
+		if (!groupChat) return;
+		run(async () => {
+			const { code } = await apiFetch<{ code: string }>(
+				`/api/v1/conversations/${groupChat.conversation_id}/invite`,
+				{ method: "POST" },
+			);
+			const url = `${location.origin}/u/group#code=${encodeURIComponent(code)}`;
+			await navigator.clipboard.writeText(url);
+			setGroupInviteCopied(true);
+		});
+	};
 
 	const submitGroup = (form: FormData) => {
 		if (group === "invite" && !groupChat) return;
 		const member_user_ids = form.getAll("members");
 		if (groupChat && !member_user_ids.length) {
-			setError(t("请选择要邀请的好友"));
+			setError(t("group.selectFriendsRequired"));
 			return;
 		}
 		run(async () => {
@@ -530,6 +592,10 @@ export function useAppViewModel() {
 		removeChat,
 		group,
 		groupChat,
+		isGroupOwner,
+		renameGroup,
+		copyGroupInviteLink,
+		groupInviteCopied,
 		availableFriends,
 		submitGroup,
 		chats: {
@@ -550,7 +616,7 @@ export function useAppViewModel() {
 			selectChat,
 			history,
 			messages,
-			download,
+			loadFile,
 			reply,
 			setReply,
 			draft,

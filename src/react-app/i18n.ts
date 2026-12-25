@@ -1,11 +1,20 @@
 import { useSyncExternalStore } from "react";
 import { errors } from "../shared/errors";
 import english from "./en.json";
+import simplified from "./zh-Hans.json";
 import traditional from "./zh-Hant.json";
 
 export const choices = ["system", "zh-Hans", "zh-Hant", "en"] as const;
 type Choice = (typeof choices)[number];
 type Language = Exclude<Choice, "system">;
+export type MessageKey = keyof typeof english;
+
+const catalogs: Record<Language, Record<MessageKey, string>> = {
+	en: english,
+	"zh-Hans": simplified,
+	"zh-Hant": traditional,
+};
+
 const key = "stratchat.language";
 function read(): Choice {
 	try {
@@ -29,8 +38,8 @@ function resolve(choice: Choice): Language {
 let preference = read();
 let language = resolve(preference);
 export const locale = () => language;
-export function t(key: keyof typeof english, argument?: string | number) {
-	const text = language === "en" ? english[key] : language === "zh-Hant" ? traditional[key] : key;
+export function t(key: MessageKey, argument?: string | number) {
+	const text = catalogs[language][key];
 	return argument === undefined ? text : text.replace("%@", () => String(argument));
 }
 
@@ -47,7 +56,7 @@ function apply(choice: Choice) {
 	preference = choice;
 	language = resolve(choice);
 	document.documentElement.lang = language;
-	document.title = "StratChat — " + t("即时通讯");
+	document.title = "StratChat — " + t("app.messaging");
 	for (const listener of listeners) listener();
 }
 apply(preference);

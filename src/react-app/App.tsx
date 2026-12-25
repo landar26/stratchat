@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { t } from "./i18n";
 import { chatTitle } from "./models";
 import { useAppViewModel } from "./useAppViewModel";
@@ -9,8 +10,12 @@ import "./workspace.css";
 
 export function App() {
 	const model = useAppViewModel();
+	const [groupStep, setGroupStep] = useState<"info" | "invite" | "rename">("info");
+	const groupOpen = model.page === "workspace" ? model.group : null;
+	const groupConvId = model.page === "workspace" ? model.groupChat?.conversation_id : undefined;
+	useEffect(() => setGroupStep("info"), [groupOpen, groupConvId]);
 	if (model.page === "loading") {
-		return <div style={{ padding: 40, fontFamily: "system-ui" }}>{t("加载 StratChat...")}</div>;
+		return <div style={{ padding: 40, fontFamily: "system-ui" }}>{t("app.loading")}</div>;
 	}
 
 	if (model.page === "login") {
@@ -20,10 +25,10 @@ export function App() {
 				<div className="authCard">
 					<img src="/favicon-192.png" alt="" width="52" />
 					<h1 style={{ margin: "0 0 6px" }}>StratChat</h1>
-					<p style={{ margin: "0 0 20px", color: "#64748b", fontSize: 14 }}>{t("与好友私聊，或创建群聊")}</p>
+					<p style={{ margin: "0 0 20px", color: "#64748b", fontSize: 14 }}>{t("auth.subtitle")}</p>
 					<input
 						className="field"
-						placeholder={t("输入邮箱地址")}
+						placeholder={t("auth.emailPlaceholder")}
 						value={email}
 						disabled={otpSending}
 						onChange={(e) => setEmail(e.target.value)}
@@ -32,18 +37,18 @@ export function App() {
 						<>
 							<input
 								className="field"
-								placeholder={t("6 位邮箱验证码")}
+								placeholder={t("auth.codePlaceholder")}
 								value={code}
 								onChange={(e) => setCode(e.target.value)}
 							/>
 							{devCode && (
 								<div style={{ fontSize: 12, color: "#0f766e", marginBottom: 10 }}>
-									{t("开发模式验证码：")}
+									{t("auth.devCodePrefix")}
 									<strong>{devCode}</strong>
 								</div>
 							)}
 							<button className="primary" disabled={otpSending} onClick={handleVerifyOtp}>
-								{t("登录")}
+								{t("auth.signIn")}
 							</button>
 						</>
 					)}
@@ -52,8 +57,8 @@ export function App() {
 						disabled={otpSending || remaining > 0 || !email.trim()}
 						onClick={handleSendOtp}
 					>
-						{otpSending ? t("发送中…") : remaining > 0 ? t("重新获取（%@s）", remaining)
-							: otpSent ? t("重新获取") : t("发送 6 位验证码")}
+						{otpSending ? t("chat.sending") : remaining > 0 ? t("auth.resendCooldown", remaining)
+							: otpSent ? t("auth.resend") : t("auth.sendCode")}
 					</button>
 					{error && <p style={{ color: "#dc2626", fontSize: 13 }}>{error}</p>}
 				</div>
@@ -66,17 +71,17 @@ export function App() {
 		return (
 			<main className="authWrap">
 				<div className="authCard">
-					<h2>{t("设置昵称")}</h2>
+					<h2>{t("auth.chooseNickname")}</h2>
 					<p>{user.email}</p>
 					<input
 						className="field"
-						placeholder={t("昵称")}
+						placeholder={t("auth.nicknamePlaceholder")}
 						maxLength={64}
 						value={displayNameInput}
 						onChange={(e) => setDisplayNameInput(e.target.value)}
 					/>
 					<button className="primary" disabled={!displayNameInput.trim()} onClick={handleSaveProfile}>
-						{t("完成进入")}
+						{t("auth.continue")}
 					</button>
 					{error && <p style={{ color: "#dc2626", fontSize: 13 }}>{error}</p>}
 				</div>
@@ -99,6 +104,10 @@ export function App() {
 		removeChat,
 		group,
 		groupChat,
+		isGroupOwner,
+		renameGroup,
+		copyGroupInviteLink,
+		groupInviteCopied,
 		availableFriends,
 		submitGroup,
 	} = model;
@@ -113,23 +122,23 @@ export function App() {
 		<div className={"workspace" + (activeConv ? " selected" : "")}>
 			{removal && (
 				<Sheet
-					title={t("删除会话？")}
+					title={t("chat.removeTitle")}
 					busy={removing}
 					close={() => setRemoval(null)}
 					footer={
 						<>
 							<button disabled={removing} onClick={() => setRemoval(null)}>
-								{t("取消")}
+								{t("common.cancel")}
 							</button>
 							<button className="danger" disabled={removing} onClick={() => removeChat(removal)}>
-								{t("删除会话")}
+								{t("chat.remove")}
 							</button>
 						</>
 					}
 				>
 					<p>
 						{t(
-							"仅从你的消息列表移除「%@」，保留聊天记录。收到新消息或搜索并打开后，会话会重新出现。",
+							"chat.removeConfirm",
 							chatTitle(removal, user.user_id),
 						)}
 					</p>
@@ -138,71 +147,177 @@ export function App() {
 			{!group && notice}
 			{group && (
 				<Sheet
-					title={groupChat ? t("成员与邀请") : t("发起群聊")}
+					title={
+						!groupChat
+							? t("group.new")
+							: groupStep === "invite"
+								? t("group.inviteFriends")
+								: groupStep === "rename"
+									? t("group.renameTitle")
+									: t("group.infoTitle", groupChat.members.length)
+					}
 					close={() => route({ type: "dismiss" })}
 					footer={
-						<>
-							<button onClick={() => route({ type: "dismiss" })}>{groupChat ? t("完成") : t("取消")}</button>
-							{(!groupChat || availableFriends.length > 0) && (
+						!groupChat ? (
+							<>
+								<button onClick={() => route({ type: "dismiss" })}>{t("common.cancel")}</button>
 								<button form="group" className="primary">
-									{groupChat ? t("邀请") : t("创建")}
+									{t("common.create")}
 								</button>
-							)}
-						</>
+							</>
+						) : groupStep === "invite" ? (
+							<>
+								<button onClick={() => setGroupStep("info")}>{t("common.back")}</button>
+								{availableFriends.length > 0 && (
+									<button form="group" className="primary">
+										{t("common.invite")}
+									</button>
+								)}
+							</>
+						) : groupStep === "rename" ? (
+							<>
+								<button onClick={() => setGroupStep("info")}>{t("common.cancel")}</button>
+								<button form="groupRename" className="primary">
+									{t("common.save")}
+								</button>
+							</>
+						) : (
+							<button onClick={() => route({ type: "dismiss" })}>{t("common.done")}</button>
+						)
 					}
 				>
 					{notice}
-					{groupChat && (
+					{groupChat && groupStep === "info" && (
 						<>
-							<h3>{t("群成员 · %@", groupChat.members.length)}</h3>
-							<div className="list">
+							<div className="memberGrid">
 								{groupChat.members.map((m) => (
-									<div className="row" key={m.principal_id}>
+									<div className="memberTile" key={m.principal_id}>
 										<Avatar
 											src={m.avatar_url}
-											name={m.display_name || t("成员")}
+											name={m.display_name || t("chat.memberFallback")}
 											kind={m.principal_type}
-											size={32}
+											size={44}
 										/>
-										{m.display_name}
+										<span>{m.display_name || t("chat.memberFallback")}</span>
 									</div>
 								))}
+								<button
+									type="button"
+									className="memberTile"
+									aria-label={t("group.inviteFriends")}
+									onClick={() => setGroupStep("invite")}
+								>
+									<span className="memberAdd">
+										<Icon name="add" size={20} />
+									</span>
+									<span>{t("common.invite")}</span>
+								</button>
 							</div>
+							<div className="groupSettings">
+								{isGroupOwner ? (
+									<button
+										type="button"
+										className="groupSettingRow"
+										onClick={() => setGroupStep("rename")}
+									>
+										<span>{t("group.namePlaceholder")}</span>
+										<span className="groupSettingValue">
+											{(groupChat.title || t("chat.defaultTitle")) + " ›"}
+										</span>
+									</button>
+								) : (
+									<div className="groupSettingRow">
+										<span>{t("group.namePlaceholder")}</span>
+										<span className="groupSettingValue">
+											{groupChat.title || t("chat.defaultTitle")}
+										</span>
+									</div>
+								)}
+								<button type="button" className="groupSettingRow" onClick={copyGroupInviteLink}>
+									<span>{t("group.copyInviteLink")}</span>
+									<span className="groupSettingValue">
+										{groupInviteCopied ? t("group.inviteLinkCopied") : "›"}
+									</span>
+								</button>
+							</div>
+							<button
+								type="button"
+								className="groupDangerBtn"
+								onClick={() => {
+									route({ type: "dismiss" });
+									setRemoval(groupChat);
+								}}
+							>
+								{t("chat.remove")}
+							</button>
 						</>
 					)}
-					<form
-						id="group"
-						onSubmit={(event) => {
-							event.preventDefault();
-							submitGroup(new FormData(event.currentTarget));
-						}}
-					>
-						{!groupChat && (
-							<input required maxLength={80} pattern=".*\S.*" name="name" placeholder={t("群聊名称")} />
-						)}
-						{availableFriends.length > 0 && (
-							<>
-								<h3>{t("邀请好友")}</h3>
-								<div className="list">
-									{availableFriends.map((f) => (
-										<label className="row" key={f.friendship_id}>
-											<Avatar
-												size={32}
-												src={f.user.avatar_url}
-												name={f.user.display_name || f.user.email || ""}
-											/>
-											<strong>{f.user.display_name || f.user.email}</strong>
-											<input type="checkbox" name="members" value={f.user.user_id} />
-										</label>
-									))}
-								</div>
-							</>
-						)}
-					</form>
+					{groupChat && groupStep === "rename" && isGroupOwner && (
+						<form
+							id="groupRename"
+							onSubmit={(event) => {
+								event.preventDefault();
+								const value = String(new FormData(event.currentTarget).get("title") || "");
+								renameGroup(value);
+								setGroupStep("info");
+							}}
+						>
+							<input
+								className="field"
+								required
+								maxLength={80}
+								pattern=".*\S.*"
+								name="title"
+								defaultValue={groupChat.title ?? ""}
+								key={groupChat.conversation_id + ":" + (groupChat.title ?? "")}
+								placeholder={t("group.namePlaceholder")}
+							/>
+						</form>
+					)}
+					{(!groupChat || groupStep === "invite") && (
+						<form
+							id="group"
+							onSubmit={(event) => {
+								event.preventDefault();
+								submitGroup(new FormData(event.currentTarget));
+							}}
+						>
+							{!groupChat && (
+								<input
+									className="field"
+									required
+									maxLength={80}
+									pattern=".*\S.*"
+									name="name"
+									placeholder={t("group.namePlaceholder")}
+								/>
+							)}
+							{availableFriends.length > 0 ? (
+								<>
+									{!groupChat && <h3>{t("group.inviteFriends")}</h3>}
+									<div className="list">
+										{availableFriends.map((f) => (
+											<label className="row" key={f.friendship_id}>
+												<Avatar
+													size={32}
+													src={f.user.avatar_url}
+													name={f.user.display_name || f.user.email || ""}
+												/>
+												<strong>{f.user.display_name || f.user.email}</strong>
+												<input type="checkbox" name="members" value={f.user.user_id} />
+											</label>
+										))}
+									</div>
+								</>
+							) : (
+								groupChat && <p className="empty">{t("group.noAvailableFriends")}</p>
+							)}
+						</form>
+					)}
 				</Sheet>
 			)}
 
-			<nav aria-label={t("主导航")}>
+			<nav aria-label={t("nav.main")}>
 				<button
 					className="profile"
 					onClick={() => {
@@ -234,6 +349,8 @@ export function App() {
 			</nav>
 			{tab === "chats" ? (
 				<ChatsView model={model.chats} />
+			) : activeConv ? (
+				<ChatsView model={model.chats} standalone />
 			) : (
 				<main className="page">
 					<header>
@@ -241,7 +358,7 @@ export function App() {
 						{tab === "friends" && (
 							<button onClick={() => route({ type: "group", mode: "create" })}>
 								<Icon name="friends" size={16} />
-								{t("发起群聊")}
+								{t("group.new")}
 							</button>
 						)}
 					</header>

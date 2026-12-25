@@ -1,3 +1,4 @@
+import { AttachmentButton } from "./AttachmentButton";
 import { t } from "./i18n";
 import type { WorkspaceModel } from "./useAppViewModel";
 import { useLayoutEffect, useRef } from "react";
@@ -13,7 +14,7 @@ function Report({ text }: { text?: string }) {
 			<Markdown
 				skipHtml
 				components={{
-					img: ({ alt }) => <span>{alt || t("图片")}</span>,
+					img: ({ alt }) => <span>{alt || t("media.image")}</span>,
 					a: ({ href, children }) =>
 						href && /^https?:\/\//i.test(href) ? (
 							<a href={href} target="_blank" rel="noreferrer noopener">
@@ -35,19 +36,19 @@ function ChatMessage({
 	activeConv,
 	user,
 	run,
-	download,
+	loadFile,
 	setReply,
 }: {
 	m: Message;
 	activeConv: Conversation;
 	user: User;
 	run: (action: () => Promise<unknown>) => void;
-	download: (key: string, name: string, size: number) => Promise<void>;
+	loadFile: WorkspaceModel["chats"]["loadFile"];
 	setReply: (m: Message) => void;
 }) {
 	const mine = m.sender_id === user.user_id;
 	const sender = mine ? user : activeConv.members.find((p) => p.principal_id === m.sender_id);
-	const label = sender?.display_name || t("成员");
+	const label = sender?.display_name || t("chat.memberFallback");
 	const meta = metaOf(m);
 	const groupLabel = !mine && activeConv.type === "group";
 	return (
@@ -57,29 +58,23 @@ function ChatMessage({
 				{groupLabel && (
 					<div className="sender">
 						<strong>{label}</strong>
-						<time>{m.seq ? chatTime(m.created_at) : t("发送中…")}</time>
+						<time>{m.seq ? chatTime(m.created_at) : t("chat.sending")}</time>
 					</div>
 				)}
 				{typeof meta.quote === "string" && <div className="quote">{meta.quote}</div>}
 				{m.type === "media" && typeof meta.key === "string" ? (
-					<button
-						className="file"
-						onClick={() => run(() => download(String(meta.key), String(meta.name || m.content), Number(meta.size)))}
-					>
-						<Icon name="file" />
-						{m.content}
-						{typeof meta.size === "number" && <small>{Math.ceil(meta.size / 1024)} KB</small>}
-					</button>
+					<AttachmentButton key={meta.key} fileKey={meta.key} name={String(meta.name || m.content)}
+						meta={meta} loadFile={loadFile} run={run} />
 				) : (
 					<div className="bubble">{m.type === "markdown" ? <Report text={m.content} /> : m.content}</div>
 				)}
-				{!groupLabel && <time>{m.seq ? chatTime(m.created_at) : t("发送中…")}</time>}
+				{!groupLabel && <time>{m.seq ? chatTime(m.created_at) : t("chat.sending")}</time>}
 			</div>
 			<button
 				disabled={!m.seq}
 				className="icon reply"
-				title={t("引用回复")}
-				aria-label={t("引用回复")}
+				title={t("chat.reply")}
+				aria-label={t("chat.reply")}
 				onClick={() => {
 					setReply(m);
 				}}
@@ -89,7 +84,7 @@ function ChatMessage({
 		</div>
 	);
 }
-export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
+export function ChatsView({ model, standalone = false }: { model: WorkspaceModel["chats"]; standalone?: boolean }) {
 	const {
 		route,
 		activeConv,
@@ -108,7 +103,7 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 		selectChat,
 		history,
 		messages,
-		download,
+		loadFile,
 		reply,
 		setReply,
 		draft,
@@ -160,13 +155,13 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 
 	return (
 		<>
-			<Inbox>
+			{!standalone && <Inbox>
 				<header>
-					<h1>{t("消息")}</h1>
-					<Menu label={t("新建")} icon="compose">
+					<h1>{t("nav.chats")}</h1>
+					<Menu label={t("common.new")} icon="compose">
 						<button onClick={() => route({ type: "group", mode: "create" })}>
 							<Icon name="friends" />
-							{t("发起群聊")}
+							{t("group.new")}
 						</button>
 						<button
 							onClick={() => {
@@ -174,11 +169,11 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 							}}
 						>
 							<Icon name="add" />
-							{t("添加好友")}
+							{t("friends.add")}
 						</button>
 						<button onClick={() => run(refreshWorkspace)}>
 							<Icon name="refresh" />
-							{t("刷新")}
+							{t("common.refresh")}
 						</button>
 					</Menu>
 				</header>
@@ -186,8 +181,8 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 					<Icon name="search" size={17} />
 					<input
 						type="search"
-						aria-label={t("搜索会话")}
-						placeholder={t("搜索联系人或群聊")}
+						aria-label={t("chat.searchAria")}
+						placeholder={t("chat.searchPlaceholder")}
 						value={search}
 						onChange={(e) => setSearch(e.target.value)}
 					/>
@@ -222,9 +217,9 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 									</span>
 									<span className="line">
 										<small>
-											{c.is_hidden && t("已移除 · ")}
+											{c.is_hidden && t("chat.removedPrefix")}
 											{sender ? sender + "：" : ""}
-											{c.last_preview || t("暂无消息")}
+											{c.last_preview || t("chat.noMessages")}
 										</small>
 										<Badge count={c.unread_count} />
 									</span>
@@ -243,54 +238,55 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 						</button>
 					))}
 					{!results.length && !matches.length && (
-						<p className="empty">{query ? t("没有匹配的会话") : t("从联系人 发起对话")}</p>
+						<p className="empty">{query ? t("chat.noMatches") : t("chat.emptyInbox")}</p>
 					)}
 				</div>
-			</Inbox>
+			</Inbox>}
 			<main className="chat">
 				{activeConv ? (
 					<div className="thread" key={activeConv.conversation_id}>
 						<header>
 							<button
 								className="icon back"
-								aria-label={t("返回消息")}
+								style={standalone ? { display: "inline-grid" } : undefined}
+								aria-label={t("common.back")}
 								onClick={() => route({ type: "back" })}
 							>
 								<Icon name="back" />
 							</button>
 							<div className="identity">
 								<strong>{title}</strong>
-								{activeConv.type === "group" && <small>{t("%@ 位成员", activeConv.members.length)}</small>}
+								{activeConv.type === "group" && <small>{t("group.memberCount", activeConv.members.length)}</small>}
 							</div>
 							{activeConv.type === "group" && (
 								<button
 									className="icon"
-									aria-label={t("成员与邀请")}
-									title={t("成员与邀请")}
+									aria-label={t("group.membersAndInvites")}
+									title={t("group.membersAndInvites")}
 									onClick={() => route({ type: "group", mode: "invite" })}
 								>
 									<Icon name="friends" />
 								</button>
 							)}
-							<Menu label={t("会话选项")} icon="more">
+							<Menu label={t("chat.options")} icon="more">
 								<button onClick={() => run(() => history(activeConv.conversation_id))}>
 									<Icon name="refresh" />
-									{t("重新同步")}
+									{t("chat.resync")}
 								</button>
 								<button className="danger" onClick={() => setRemoval(activeConv)}>
 									<Icon name="trash" />
-									{t("删除会话")}
+									{t("chat.remove")}
 								</button>
 							</Menu>
 						</header>
-						<div className="messages" role="log" ref={log} aria-label={t("聊天消息")}
+						<div className="messages" role="log" ref={log} aria-label={t("chat.messagesAria")}
 							onScroll={({ currentTarget: el }) => {
 								if (anchor.current) position.current = anchor.current.getBoundingClientRect().top;
 								atBottom.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
 								if (el.scrollTop < 32 && !atBottom.current) older();
 							}}>
 							{first && first.seq > 1 && (
-								<button className="older" onClick={older}>{t("加载更早消息")}</button>
+								<button className="older" onClick={older}>{t("chat.loadEarlier")}</button>
 							)}
 							{messages
 								.filter((m) => m.conversation_id === activeConvId)
@@ -301,7 +297,7 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 										activeConv={activeConv}
 										user={user}
 										run={run}
-										download={download}
+										loadFile={loadFile}
 										setReply={(message) => {
 											setReply(message);
 											composer.current?.focus();
@@ -314,10 +310,10 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 							{reply && (
 								<div className="replyPreview">
 									<span>
-										{t("回复　")}
+										{t("chat.replyPrefix")}
 										{reply.content}
 									</span>
-									<button className="icon" aria-label={t("取消引用")} onClick={() => setReply(null)}>
+									<button className="icon" aria-label={t("chat.cancelReply")} onClick={() => setReply(null)}>
 										<Icon name="close" size={15} />
 									</button>
 								</div>
@@ -332,21 +328,21 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 									if (f) run(() => upload(f));
 								}}
 							/>
-							<Menu label={t("更多操作")} icon="add" placement="above">
+							<Menu label={t("common.more")} icon="add" placement="above">
 								<button disabled={uploading} onClick={() => picker.current?.click()}>
 									<Icon name="file" />
-									{uploading ? t("上传中…") : t("发送图片或文件")}
+									{uploading ? t("media.uploading") : t("media.sendFile")}
 								</button>
 								{activeConv.type === "group" && (
 									<button onClick={() => route({ type: "group", mode: "invite" })}>
 										<Icon name="friends" />
-										{t("邀请群成员")}
+										{t("group.inviteMembers")}
 									</button>
 								)}
 							</Menu>
 							<textarea
-								aria-label={t("输入消息")}
-								placeholder={activeConv.type === "group" ? t("输入群消息") : t("向 %@ 发送消息", title)}
+								aria-label={t("chat.composerAria")}
+								placeholder={activeConv.type === "group" ? t("chat.messageGroupPlaceholder") : t("chat.messagePeerPlaceholder", title)}
 								rows={1}
 								ref={composer}
 								value={draft}
@@ -360,8 +356,8 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 							/>
 							<button
 								className="send"
-								aria-label={t("发送")}
-								title={t("发送 (Enter)，换行 (Shift + Enter)")}
+								aria-label={t("common.send")}
+								title={t("chat.sendHint")}
 								disabled={!draft.trim()}
 								onClick={handleSendMessage}
 							>
@@ -372,7 +368,7 @@ export function ChatsView({ model }: { model: WorkspaceModel["chats"] }) {
 				) : (
 					<div className="empty placeholder">
 						<Icon name="chats" size={50} />
-						<h2>{t("选择会话")}</h2>
+						<h2>{t("chat.selectPrompt")}</h2>
 					</div>
 				)}
 			</main>

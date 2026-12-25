@@ -1,0 +1,21 @@
+{
+	"rules": [
+		{
+			"allowed": {
+				"origins": ["https://stratchat.app"],
+				"methods": ["GET"],
+				"headers": ["Range"]
+			},
+			"exposeHeaders": ["Content-Range", "Accept-Ranges"],
+			"maxAgeSeconds": 3600
+		},
+		{
+			"allowed": {
+				"origins": ["https://stratchat.app"],
+				"methods": ["PUT"],
+				"headers": ["Content-Type"]
+			},
+			"maxAgeSeconds": 3600
+		}
+	]
+}

@@ -9,10 +9,17 @@ test("an invitation opens contacts without selecting a conversation", () => {
 	assert.deepEqual(initialRoute("friend@example.com"), { ...inbox, tab: "friends" });
 });
 
-test("switching tabs preserves selection and opening a chat returns to chats", () => {
+test("switching tabs preserves selection and opening a chat keeps the current tab", () => {
 	const contacts = navigate(chat, { type: "tab", tab: "friends" });
+	assert.equal(contacts.activeConvId, null);
 	assert.deepEqual(navigate(contacts, { type: "tab", tab: "chats" }), chat);
-	assert.deepEqual(navigate(contacts, { type: "chat", id: "b" }), { ...chat, activeConvId: "b" });
+	const friendChat = navigate(contacts, { type: "chat", id: "b" });
+	assert.equal(friendChat.tab, "friends");
+	assert.equal(friendChat.activeConvId, "b");
+	const backToContacts = navigate(friendChat, { type: "back" });
+	assert.equal(backToContacts.tab, "friends");
+	assert.equal(backToContacts.activeConvId, null);
+	assert.deepEqual(navigate(backToContacts, { type: "tab", tab: "chats" }), chat);
 });
 
 test("back dismisses the sheet before leaving the conversation", () => {

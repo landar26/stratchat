@@ -37,15 +37,15 @@ function EditProfile({ user, saved }: { user: User; saved: (user: User) => void 
 
 	return (
 		<>
-			<button onClick={edit}>{t("编辑资料")}</button>
+			<button onClick={edit}>{t("profile.edit")}</button>
 			{open && (
 				<Sheet
-					title={t("编辑资料")}
+					title={t("profile.edit")}
 					busy={busy}
 					close={() => setOpen(false)}
 					footer={
 						<button className="primary" disabled={busy || !name.trim()} onClick={save}>
-							{t("保存")}
+							{t("common.save")}
 						</button>
 					}
 				>
@@ -63,16 +63,16 @@ function EditProfile({ user, saved }: { user: User; saved: (user: User) => void 
 							}}
 						/>
 						<button disabled={busy} onClick={() => picker.current?.click()}>
-							{t("更换头像")}
+							{t("profile.changeAvatar")}
 						</button>
 						{preview && (
 							<button disabled={busy} onClick={() => setAvatar(null)}>
-								{t("移除头像")}
+								{t("profile.removeAvatar")}
 							</button>
 						)}
 					</div>
 					<label>
-						{t("昵称")}
+						{t("auth.nicknamePlaceholder")}
 						<input
 							className="field"
 							disabled={busy}
@@ -92,7 +92,7 @@ export function SettingsView({ model }: { model: WorkspaceModel["settings"] }) {
 	const { name, user, setUser, language, setError, loggedOut } = model;
 	return (
 		<>
-			<h3>{t("我的账号")}</h3>
+			<h3>{t("settings.account")}</h3>
 			<div className="list">
 				<div className="row">
 					<Avatar src={user.avatar_url} name={name} size={48} />
@@ -103,16 +103,16 @@ export function SettingsView({ model }: { model: WorkspaceModel["settings"] }) {
 				</div>
 				{user.email && (
 					<div className="row">
-						<strong>{t("邮箱")}</strong>
+						<strong>{t("settings.email")}</strong>
 						{user.email}
 					</div>
 				)}
 				<div className="row">
-					<strong>{t("当前设备")}</strong>
-					{t("Web 浏览器")}
+					<strong>{t("settings.currentDevice")}</strong>
+					{t("common.webBrowser")}
 				</div>
 				<div className="row">
-					<label htmlFor="language">{t("语言")}</label>
+					<label htmlFor="language">{t("settings.language")}</label>
 					<select
 						id="language"
 						value={language.preference}
@@ -121,7 +121,7 @@ export function SettingsView({ model }: { model: WorkspaceModel["settings"] }) {
 							language.select(e.target.value);
 						}}
 					>
-						<option value="system">{t("跟随系统")}</option>
+						<option value="system">{t("settings.languageSystem")}</option>
 						<option value="zh-Hans">简体中文</option>
 						<option value="zh-Hant">繁體中文</option>
 						<option value="en">English</option>
@@ -129,7 +129,7 @@ export function SettingsView({ model }: { model: WorkspaceModel["settings"] }) {
 				</div>
 			</div>
 			<button className="danger logout" onClick={loggedOut}>
-				{t("退出登录")}
+				{t("auth.signOut")}
 			</button>
 		</>
 	);

@@ -713,6 +713,94 @@ dialog footer button {
 .sheetBody input.field {
 	margin: 10px 0;
 }
+.memberGrid {
+	display: grid;
+	grid-template-columns: repeat(5, minmax(0, 1fr));
+	gap: 14px 10px;
+	margin-bottom: 18px;
+}
+.memberTile {
+	display: flex;
+	flex-direction: column;
+	align-items: center;
+	gap: 5px;
+	min-width: 0;
+	background: none;
+	border: none;
+	padding: 0;
+	color: inherit;
+	font: inherit;
+}
+.memberTile span {
+	font-size: 12px;
+	color: var(--muted);
+	max-width: 100%;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.memberAdd {
+	width: 44px;
+	height: 44px;
+	border-radius: 10px;
+	border: 1px dashed var(--line);
+	background: var(--soft);
+	display: grid;
+	place-items: center;
+	color: var(--muted);
+	cursor: pointer;
+}
+.memberAdd:hover {
+	background: #e7ebf6;
+	color: var(--ink);
+}
+.groupSettings {
+	display: flex;
+	flex-direction: column;
+	border: 1px solid var(--line);
+	border-radius: 14px;
+	overflow: hidden;
+	margin-bottom: 14px;
+}
+.groupSettingRow {
+	display: flex;
+	align-items: center;
+	justify-content: space-between;
+	gap: 12px;
+	width: 100%;
+	padding: 12px 14px;
+	background: white;
+	border: none;
+	border-bottom: 1px solid var(--line);
+	font: inherit;
+	color: var(--ink);
+	text-align: left;
+}
+.groupSettingRow:last-child {
+	border-bottom: none;
+}
+button.groupSettingRow {
+	cursor: pointer;
+}
+button.groupSettingRow:hover {
+	background: var(--soft);
+}
+.groupSettingValue {
+	color: var(--muted);
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.groupDangerBtn {
+	width: 100%;
+	padding: 11px;
+	border-radius: 12px;
+	border: 1px solid #fdcecb;
+	background: #fff1f0;
+	color: #b22024;
+	font: inherit;
+	cursor: pointer;
+}
 .error {
 	position: fixed;
 	z-index: 4;
@@ -947,4 +1035,36 @@ dialog .error {
 .row select#language {
 	width: auto;
 	max-width: 65%;
+}
+
+.file.media-cover {
+	position: relative;
+	width: min(220px, 52vw);
+	aspect-ratio: 11 / 8;
+	overflow: hidden;
+	overflow-wrap: anywhere;
+	justify-content: center;
+}
+.media-cover img {
+	position: absolute;
+	inset: 0;
+	width: 100%;
+	height: 100%;
+	object-fit: contain;
+}
+.media-cover span {
+	position: absolute;
+	background: #0009;
+	color: white;
+	border-radius: 50%;
+	padding: 10px 14px;
+}
+dialog.media-viewer {
+	width: fit-content;
+	max-width: 94vw;
+}
+.media-viewer img, .media-viewer video {
+	max-width: 100%;
+	max-height: 76dvh;
+	object-fit: contain;
 }

@@ -19,7 +19,7 @@ export function useProfileViewModel(user: User, saved: (user: User) => void) {
 		try {
 			setSource(await createImageBitmap(file));
 		} catch {
-			setError(t("无法读取图片，请重新选择"));
+			setError(t("profile.invalidImage"));
 		} finally {
 			setBusy(false);
 		}
@@ -35,7 +35,7 @@ export function useProfileViewModel(user: User, saved: (user: User) => void) {
 			saved(result.user);
 			setOpen(false);
 		} catch {
-			setError(t("保存失败，请重试"));
+			setError(t("profile.saveFailed"));
 		} finally {
 			setBusy(false);
 		}

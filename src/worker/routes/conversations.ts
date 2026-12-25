@@ -7,7 +7,8 @@ import type { AppEnv } from "../env";
 import { getAuth, requireUser } from "../lib/auth";
 import { makePairKey, prefixedId } from "../lib/crypto";
 import { notifyOnlineMembers } from "../lib/inbox";
-import { MAX_GROUP_MEMBERS, MAX_MESSAGE_LENGTH } from "../limits";
+import { signGroupInviteToken, verifyGroupInviteToken } from "../lib/tokens";
+import { MAX_GROUP_MEMBERS, MAX_MESSAGE_LENGTH, MAX_THUMBNAIL_BYTES } from "../limits";
 
 export const conversationRoutes = new Hono<AppEnv>();
 
@@ -26,6 +27,14 @@ const addMembersSchema = z.object({
 	member_user_ids: z.array(z.string().trim().min(1)).min(1).max(50),
 });
 
+const renameGroupSchema = z.object({
+	title: z.string().trim().min(1).max(80),
+});
+
+const joinGroupSchema = z.object({
+	code: z.string().trim().min(1).max(2048),
+});
+
 const sendMessageSchema = z.object({
 	client_msg_id: z.string().trim().min(1).max(128),
 	type: z.enum(["text", "markdown", "media"]).default("text"),
@@ -39,7 +48,7 @@ const readSchema = z.object({
 
 async function assertMember(db: AppEnv["Variables"]["db"], conversationId: string, userId: string) {
 	const row = await db
-		.select({ id: conversationMembers.conversationId })
+		.select({ id: conversationMembers.conversationId, role: conversationMembers.role })
 		.from(conversationMembers)
 		.where(
 			and(eq(conversationMembers.conversationId, conversationId), eq(conversationMembers.userId, userId)),
@@ -301,6 +310,135 @@ conversationRoutes.post("/:conversationId/members", validateBody(addMembersSchem
 	return c.json({ ok: true, conversation_id: conversationId });
 });
 
+conversationRoutes.patch("/:conversationId", validateBody(renameGroupSchema), async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const { title } = c.req.valid("json");
+	const db = c.get("db");
+
+	const membership = await assertMember(db, conversationId, auth.userId);
+	if (membership.role !== "owner") {
+		throw new ApiError(403, "forbidden");
+	}
+	const conv = await db
+		.select()
+		.from(conversations)
+		.where(eq(conversations.conversationId, conversationId))
+		.get();
+	if (!conv || conv.type !== "group") {
+		throw new ApiError(400, "invalid_request");
+	}
+
+	const now = Date.now();
+	await db
+		.update(conversations)
+		.set({ title, updatedAt: now })
+		.where(eq(conversations.conversationId, conversationId));
+
+	c.executionCtx.waitUntil(
+		notifyOnlineMembers(c.env, conversationId, "conversation.updated", {
+			conversation_id: conversationId,
+			title,
+		}),
+	);
+	return c.json({ conversation_id: conversationId, title });
+});
+
+conversationRoutes.post("/:conversationId/invite", async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const db = c.get("db");
+
+	await assertMember(db, conversationId, auth.userId);
+	const conv = await db
+		.select()
+		.from(conversations)
+		.where(eq(conversations.conversationId, conversationId))
+		.get();
+	if (!conv || conv.type !== "group") {
+		throw new ApiError(400, "invalid_request");
+	}
+
+	const { code, expiresAt } = await signGroupInviteToken(
+		c.env.SESSION_SECRET,
+		conversationId,
+		auth.userId,
+	);
+	return c.json({ conversation_id: conversationId, code, expires_at: expiresAt });
+});
+
+conversationRoutes.post("/groups/join", validateBody(joinGroupSchema), async (c) => {
+	const auth = getAuth(c);
+	const { code } = c.req.valid("json");
+	const db = c.get("db");
+
+	const invite = await verifyGroupInviteToken(c.env.SESSION_SECRET, code);
+	if (!invite) {
+		throw new ApiError(400, "invalid_invite");
+	}
+	const { conversationId, inviterId } = invite;
+	const [conv, inviter] = await Promise.all([
+		db.select().from(conversations).where(eq(conversations.conversationId, conversationId)).get(),
+		db
+			.select({ id: conversationMembers.userId })
+			.from(conversationMembers)
+			.where(
+				and(
+					eq(conversationMembers.conversationId, conversationId),
+					eq(conversationMembers.userId, inviterId),
+				),
+			)
+			.get(),
+	]);
+	if (!conv || conv.type !== "group" || !inviter) {
+		throw new ApiError(400, "invalid_invite");
+	}
+
+	const existing = await db
+		.select({ id: conversationMembers.userId })
+		.from(conversationMembers)
+		.where(
+			and(
+				eq(conversationMembers.conversationId, conversationId),
+				eq(conversationMembers.userId, auth.userId),
+			),
+		)
+		.get();
+	if (existing) {
+		return c.json({ conversation_id: conversationId, joined: false });
+	}
+
+	const now = Date.now();
+	const result = await c.env.DB.prepare(
+		`INSERT OR IGNORE INTO conversation_members (conversation_id, user_id, role, joined_at)
+		 SELECT ?, ?, 'member', ?
+		 WHERE (SELECT COUNT(*) FROM conversation_members WHERE conversation_id = ?) < ?`,
+	)
+		.bind(conversationId, auth.userId, now, conversationId, MAX_GROUP_MEMBERS)
+		.run();
+	if (!result.meta.changes) {
+		const check = await db
+			.select({ id: conversationMembers.userId })
+			.from(conversationMembers)
+			.where(
+				and(
+					eq(conversationMembers.conversationId, conversationId),
+					eq(conversationMembers.userId, auth.userId),
+				),
+			)
+			.get();
+		if (!check) throw new ApiError(409, "group_full");
+		return c.json({ conversation_id: conversationId, joined: false });
+	}
+
+	c.executionCtx.waitUntil(
+		notifyOnlineMembers(c.env, conversationId, "conversation.members", {
+			conversation_id: conversationId,
+		}),
+	);
+	return c.json({ conversation_id: conversationId, joined: true }, 201);
+});
+
 conversationRoutes.get("/:conversationId/messages", async (c) => {
 	const auth = getAuth(c);
 	const conversationId = c.req.param("conversationId");
@@ -338,7 +476,12 @@ conversationRoutes.post("/:conversationId/messages", validateBody(sendMessageSch
 		}
 		const meta = z
 			.object({
-				key: z.string(),
+				key: z.string().max(502),
+				thumbnail: z.object({
+					key: z.string().max(512),
+					size: z.number().int().positive().max(MAX_THUMBNAIL_BYTES),
+				}).strict().optional(),
+				duration: z.number().int().positive().max(86400).optional(),
 				name: z.string().min(1).max(255),
 				size: z
 					.number()
@@ -347,11 +490,16 @@ conversationRoutes.post("/:conversationId/messages", validateBody(sendMessageSch
 					.max(50 * 1024 * 1024),
 			})
 			.safeParse(attachment);
-		if (
-			!meta.success ||
-			!meta.data.key.startsWith(`chat/${conversationId}/${auth.userId}/`) ||
-			(await c.env.MEDIA.head(meta.data.key))?.size !== meta.data.size
-		) {
+		if (!meta.success || !meta.data.key.startsWith(`chat/${conversationId}/${auth.userId}/file_`))
+			throw new ApiError(400, "upload_missing");
+		const { key, size, thumbnail } = meta.data;
+		if (thumbnail && thumbnail.key !== key + ".thumb.jpg")
+			throw new ApiError(400, "invalid_attachment");
+		const [original, preview] = await Promise.all([
+			c.env.MEDIA.head(key),
+			thumbnail && c.env.MEDIA.head(thumbnail.key),
+		]);
+		if (original?.size !== size || (thumbnail && preview?.size !== thumbnail.size)) {
 			throw new ApiError(400, "upload_missing");
 		}
 	}

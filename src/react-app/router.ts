@@ -11,29 +11,53 @@ export type Route =
 export interface Navigation {
 	tab: Tab;
 	activeConvId: string | null;
+	selections: Partial<Record<Tab, string>>;
 	group: "create" | "invite" | null;
 }
 
 export function initialRoute(invite: string | null): Navigation {
-	return { tab: invite ? "friends" : "chats", activeConvId: null, group: null };
+	return { tab: invite ? "friends" : "chats", activeConvId: null, selections: {}, group: null };
 }
 
 export function navigate(state: Navigation, route: Route): Navigation {
 	switch (route.type) {
 		case "tab":
-			return { ...state, tab: route.tab, group: null };
+			return { ...state, tab: route.tab, activeConvId: state.selections[route.tab] ?? null, group: null };
 		case "chat":
-			return { tab: "chats", activeConvId: route.id, group: null };
+			return {
+				...state,
+				activeConvId: route.id,
+				selections: { ...state.selections, [state.tab]: route.id },
+				group: null,
+			};
 		case "group":
-			if (route.mode === "invite" && (!state.activeConvId || state.tab !== "chats")) return state;
+			if (route.mode === "invite" && !state.activeConvId) return state;
 			return { ...state, group: route.mode };
 		case "dismiss":
 			return { ...state, group: null };
-		case "back":
-			return state.group ? { ...state, group: null } : { ...state, activeConvId: null };
-		case "hidden":
-			if (!state.activeConvId || !route.ids.includes(state.activeConvId)) return state;
-			return { ...state, activeConvId: null, group: state.group === "invite" ? null : state.group };
+		case "back": {
+			if (state.group) return { ...state, group: null };
+			const selections = { ...state.selections };
+			delete selections[state.tab];
+			return { ...state, activeConvId: null, selections };
+		}
+		case "hidden": {
+			const hidden = new Set(route.ids);
+			let changed = false;
+			const selections: Partial<Record<Tab, string>> = {};
+			for (const [k, v] of Object.entries(state.selections) as [Tab, string][]) {
+				if (hidden.has(v)) changed = true;
+				else selections[k] = v;
+			}
+			const activeHidden = Boolean(state.activeConvId && hidden.has(state.activeConvId));
+			if (!changed && !activeHidden) return state;
+			return {
+				...state,
+				activeConvId: activeHidden ? null : state.activeConvId,
+				selections,
+				group: activeHidden && state.group === "invite" ? null : state.group,
+			};
+		}
 		case "reset":
 			return initialRoute(null);
 	}

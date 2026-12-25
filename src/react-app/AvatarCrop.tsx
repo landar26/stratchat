@@ -84,14 +84,14 @@ export function AvatarCrop({ image, finish }: { image: ImageBitmap; finish: (jpe
 
 	return (
 		<Sheet
-			title={t("移动和缩放照片")}
+			title={t("profile.moveAndScale")}
 			close={() => finish()}
 			footer={
 				<>
-					<button onClick={() => finish()}>{t("取消")}</button>
-					<button onClick={() => setCrop(initial)}>{t("还原")}</button>
+					<button onClick={() => finish()}>{t("common.cancel")}</button>
+					<button onClick={() => setCrop(initial)}>{t("common.reset")}</button>
 					<button className="primary" onClick={confirm}>
-						{t("完成")}
+						{t("common.done")}
 					</button>
 				</>
 			}
@@ -100,7 +100,7 @@ export function AvatarCrop({ image, finish }: { image: ImageBitmap; finish: (jpe
 				ref={canvas}
 				width={900}
 				height={900}
-				aria-label={t("头像裁剪框")}
+				aria-label={t("profile.cropArea")}
 				style={{
 					display: "block",
 					width: "min(100%, 54dvh)",
@@ -116,7 +116,7 @@ export function AvatarCrop({ image, finish }: { image: ImageBitmap; finish: (jpe
 				onPointerMove={move}
 			/>
 			<input
-				aria-label={t("缩放")}
+				aria-label={t("profile.zoom")}
 				type="range"
 				min="1"
 				max="6"

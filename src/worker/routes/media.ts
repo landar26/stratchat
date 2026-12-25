@@ -1,3 +1,4 @@
+import { MAX_THUMBNAIL_BYTES } from "../limits";
 import { ApiError, validateBody } from "../lib/errors";
 import { AwsV4Signer } from "aws4fetch";
 import { Hono } from "hono";
@@ -59,16 +60,23 @@ mediaRoutes.post(
 			conversation_id: z.string().regex(/^cnv_[a-zA-Z0-9_-]+$/),
 			name: z.string().min(1).max(255),
 			size: z.number().int().positive().max(maximum),
+			thumbnail_size: z.number().int().positive().max(MAX_THUMBNAIL_BYTES).optional(),
 		}),
 	),
 	async (c) => {
-		const { conversation_id: cid, name, size } = c.req.valid("json");
+		const { conversation_id: cid, name, size, thumbnail_size } = c.req.valid("json");
 		const { userId } = getAuth(c);
 		await member(c.env, cid, userId);
 		const file = name.replace(/[^a-zA-Z0-9._-]/g, "_").slice(-90);
 		const key = `chat/${cid}/${userId}/${prefixedId("file")}_${file}`;
-		const url = await mediaURL(c.env, new URL(c.req.url).origin, key, "PUT", size);
-		return c.json({ url, key, size, name });
+		const origin = new URL(c.req.url).origin;
+		const thumbnailKey = key + ".thumb.jpg";
+		const [url, thumbnailURL] = await Promise.all([
+			mediaURL(c.env, origin, key, "PUT", size),
+			thumbnail_size && mediaURL(c.env, origin, thumbnailKey, "PUT", thumbnail_size),
+		]);
+		const thumbnail = thumbnailURL ? { key: thumbnailKey, size: thumbnail_size, url: thumbnailURL } : undefined;
+		return c.json({ url, key, size, name, thumbnail });
 	},
 );
 
@@ -109,15 +117,35 @@ mediaRoutes.on(["GET", "PUT"], "/local", async (c) => {
 		await c.env.MEDIA.put(data.key, c.req.raw.body);
 		return c.json({ ok: true });
 	}
+	const range = c.req.header("range");
+	const headers = new Headers({
+		"accept-ranges": "bytes",
+		"content-type": "application/octet-stream",
+		"content-disposition": "attachment",
+		"x-content-type-options": "nosniff",
+	});
+	if (range) {
+		const object = await c.env.MEDIA.head(data.key);
+		if (!object) return c.notFound();
+		const size = object.size;
+		const parts = /^bytes=(\d*)-(\d*)$/i.exec(range);
+		const start = parts?.[1] ? Number(parts[1]) : Math.max(0, size - Number(parts?.[2]));
+		const end = parts?.[1] && parts[2] ? Math.min(Number(parts[2]), size - 1) : size - 1;
+		if (!parts || start > end || start >= size) {
+			headers.set("content-range", "bytes */" + size);
+			return new Response(null, { status: 416, headers });
+		}
+		const length = end - start + 1;
+		const file = await c.env.MEDIA.get(data.key, { range: { offset: start, length } });
+		if (!file) return c.notFound();
+		headers.set("content-range", `bytes ${start}-${end}/${size}`);
+		headers.set("content-length", String(length));
+		return new Response(file.body, { status: 206, headers });
+	}
 	const file = await c.env.MEDIA.get(data.key);
 	if (!file) return c.notFound();
-	return new Response(file.body, {
-		headers: {
-			"content-type": "application/octet-stream",
-			"content-disposition": "attachment",
-			"x-content-type-options": "nosniff",
-		},
-	});
+	headers.set("content-length", String(file.size));
+	return new Response(file.body, { headers });
 });
 
 // A new random URL on each change allows clients to cache the thumbnail.

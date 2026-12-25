@@ -12,3 +12,4 @@ export const RATE_MAX_EMAIL_VERIFY = 20;
 export const MAX_MESSAGE_LENGTH = 16_000;
 export const MAX_SYNC_BATCH = 200;
 export const MAX_GROUP_MEMBERS = 200;
+export const MAX_THUMBNAIL_BYTES = 96 * 1024;

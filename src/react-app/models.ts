@@ -22,6 +22,7 @@ export interface Conversation {
 	members: Array<{
 		principal_id: string;
 		principal_type: string;
+		role?: string;
 		display_name: string | null;
 		avatar_url: string | null;
 	}>;
@@ -56,5 +57,5 @@ export function metaOf(message: Message): Record<string, unknown> {
 }
 export const chatTitle = (c: Conversation, id: string) => {
 	const peer = c.members.find((m) => m.principal_id !== id);
-	return c.title || peer?.display_name || t("会话");
+	return c.title || peer?.display_name || t("chat.defaultTitle");
 };

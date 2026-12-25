@@ -71,7 +71,10 @@ export class MediaCache {
 		return task;
 	}
 
-	private async load(key: string, size: number, download: () => Promise<Blob>) {
+	async cached(key: string, size: number) {
+		if (this.closed) throw new DOMException("Session ended", "AbortError");
+		const memory = this.memory.get(key);
+		if (memory?.size === size) return memory;
 		let hit: Blob | undefined;
 		try {
 			const address = await this.address(key, size);
@@ -83,6 +86,11 @@ export class MediaCache {
 			this.remember(key, hit);
 			return hit;
 		}
+	}
+
+	private async load(key: string, size: number, download: () => Promise<Blob>) {
+		const hit = await this.cached(key, size);
+		if (hit) return hit;
 		const blob = await download();
 		if (this.closed) throw new DOMException("Session ended", "AbortError");
 		if (blob.size !== size) throw new TypeError("Incomplete attachment");
