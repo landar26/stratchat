@@ -9,7 +9,7 @@ R2_ACCESS_KEY_ID=
 R2_SECRET_ACCESS_KEY=
 
 APPLE_TEAM_ID=
-IOS_BUNDLE_ID=app.stratchat.ios
+IOS_BUNDLE_ID=com.nbtxy.stratchat
 MAC_BUNDLE_ID=app.stratchat.mac
 APNS_TEAM_ID=
 APNS_KEY_ID=
