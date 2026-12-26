@@ -10,7 +10,7 @@ import "./workspace.css";
 
 export function App() {
 	const model = useAppViewModel();
-	const [groupStep, setGroupStep] = useState<"info" | "invite" | "rename">("info");
+	const [groupStep, setGroupStep] = useState<"info" | "invite" | "rename" | "remove">("info");
 	const groupOpen = model.page === "workspace" ? model.group : null;
 	const groupConvId = model.page === "workspace" ? model.groupChat?.conversation_id : undefined;
 	useEffect(() => setGroupStep("info"), [groupOpen, groupConvId]);
@@ -105,7 +105,11 @@ export function App() {
 		group,
 		groupChat,
 		isGroupOwner,
+		renamingGroup,
 		renameGroup,
+		removableMembers,
+		removingMembers,
+		removeGroupMembers,
 		copyGroupInviteLink,
 		groupInviteCopied,
 		availableFriends,
@@ -154,7 +158,9 @@ export function App() {
 								? t("group.inviteFriends")
 								: groupStep === "rename"
 									? t("group.renameTitle")
-									: t("group.infoTitle", groupChat.members.length)
+									: groupStep === "remove"
+										? t("group.removeMembers")
+										: t("group.infoTitle", groupChat.members.length)
 					}
 					close={() => route({ type: "dismiss" })}
 					footer={
@@ -174,11 +180,24 @@ export function App() {
 									</button>
 								)}
 							</>
+						) : groupStep === "remove" ? (
+							<>
+								<button disabled={removingMembers} onClick={() => setGroupStep("info")}>
+									{t("common.back")}
+								</button>
+								{removableMembers.length > 0 && (
+									<button form="groupRemove" className="danger" disabled={removingMembers}>
+										{removingMembers ? t("common.saving") : t("group.remove")}
+									</button>
+								)}
+							</>
 						) : groupStep === "rename" ? (
 							<>
-								<button onClick={() => setGroupStep("info")}>{t("common.cancel")}</button>
-								<button form="groupRename" className="primary">
-									{t("common.save")}
+								<button disabled={renamingGroup} onClick={() => setGroupStep("info")}>
+									{t("common.cancel")}
+								</button>
+								<button form="groupRename" className="primary" disabled={renamingGroup}>
+									{renamingGroup ? t("common.saving") : t("common.save")}
 								</button>
 							</>
 						) : (
@@ -212,6 +231,17 @@ export function App() {
 									</span>
 									<span>{t("common.invite")}</span>
 								</button>
+								{isGroupOwner && removableMembers.length > 0 && (
+									<button
+										type="button"
+										className="memberTile"
+										aria-label={t("group.removeMembers")}
+										onClick={() => setGroupStep("remove")}
+									>
+										<span className="memberAdd">−</span>
+										<span>{t("group.remove")}</span>
+									</button>
+								)}
 							</div>
 							<div className="groupSettings">
 								{isGroupOwner ? (
@@ -252,19 +282,60 @@ export function App() {
 							</button>
 						</>
 					)}
+					{groupChat && groupStep === "remove" && isGroupOwner && (
+						<form
+							id="groupRemove"
+							onSubmit={(event) => {
+								event.preventDefault();
+								const ids = new FormData(event.currentTarget)
+									.getAll("members")
+									.map((v) => String(v));
+								if (!ids.length) return;
+								void removeGroupMembers(ids).then((ok) => {
+									if (ok) setGroupStep("info");
+								});
+							}}
+						>
+							{removableMembers.length > 0 ? (
+								<div className="list">
+									{removableMembers.map((m) => (
+										<label className="row" key={m.principal_id}>
+											<Avatar
+												size={32}
+												src={m.avatar_url}
+												name={m.display_name || t("chat.memberFallback")}
+												kind={m.principal_type}
+											/>
+											<strong>{m.display_name || t("chat.memberFallback")}</strong>
+											<input
+												type="checkbox"
+												name="members"
+												value={m.principal_id}
+												disabled={removingMembers}
+											/>
+										</label>
+									))}
+								</div>
+							) : (
+								<p className="empty">{t("group.noRemovableMembers")}</p>
+							)}
+						</form>
+					)}
 					{groupChat && groupStep === "rename" && isGroupOwner && (
 						<form
 							id="groupRename"
 							onSubmit={(event) => {
 								event.preventDefault();
 								const value = String(new FormData(event.currentTarget).get("title") || "");
-								renameGroup(value);
-								setGroupStep("info");
+								void renameGroup(value).then((ok) => {
+									if (ok) setGroupStep("info");
+								});
 							}}
 						>
 							<input
 								className="field"
 								required
+								disabled={renamingGroup}
 								maxLength={80}
 								pattern=".*\S.*"
 								name="title"

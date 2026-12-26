@@ -57,6 +57,8 @@ export function useAppViewModel() {
 
 	const [removal, setRemoval] = useState<Conversation | null>(null);
 	const [removing, setRemoving] = useState(false);
+	const [renamingGroup, setRenamingGroup] = useState(false);
+	const [removingMembers, setRemovingMembers] = useState(false);
 	const [groupInviteCopied, setGroupInviteCopied] = useState(false);
 	const groupInviteHandled = useRef(false);
 	useEffect(() => setGroupInviteCopied(false), [group, activeConvId]);
@@ -525,17 +527,46 @@ export function useAppViewModel() {
 	const availableFriends = friends.filter(
 		(f) => !groupChat?.members.some((m) => m.principal_id === f.user.user_id),
 	);
-	const renameGroup = (title: string) => {
-		if (!groupChat || !isGroupOwner) return;
+	const removableMembers = isGroupOwner
+		? (groupChat?.members.filter((m) => m.principal_id !== user.user_id) ?? [])
+		: [];
+	const removeGroupMembers = async (memberIds: string[]): Promise<boolean> => {
+		if (!groupChat || !isGroupOwner || removingMembers || !memberIds.length) return false;
+		setError(null);
+		setRemovingMembers(true);
+		try {
+			await apiFetch(`/api/v1/conversations/${groupChat.conversation_id}/members/remove`, {
+				method: "POST",
+				body: { member_user_ids: memberIds },
+			});
+			await refreshChats();
+			return true;
+		} catch (err) {
+			report(err);
+			return false;
+		} finally {
+			setRemovingMembers(false);
+		}
+	};
+	const renameGroup = async (title: string): Promise<boolean> => {
+		if (!groupChat || !isGroupOwner || renamingGroup) return false;
 		const trimmed = title.trim();
-		if (!trimmed || trimmed === groupChat.title) return;
-		run(async () => {
+		if (!trimmed || trimmed === groupChat.title) return true;
+		setError(null);
+		setRenamingGroup(true);
+		try {
 			await apiFetch(`/api/v1/conversations/${groupChat.conversation_id}`, {
 				method: "PATCH",
 				body: { title: trimmed },
 			});
 			await refreshChats();
-		});
+			return true;
+		} catch (err) {
+			report(err);
+			return false;
+		} finally {
+			setRenamingGroup(false);
+		}
 	};
 	const copyGroupInviteLink = () => {
 		if (!groupChat) return;
@@ -593,7 +624,11 @@ export function useAppViewModel() {
 		group,
 		groupChat,
 		isGroupOwner,
+		renamingGroup,
 		renameGroup,
+		removableMembers,
+		removingMembers,
+		removeGroupMembers,
 		copyGroupInviteLink,
 		groupInviteCopied,
 		availableFriends,

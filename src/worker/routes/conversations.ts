@@ -27,6 +27,10 @@ const addMembersSchema = z.object({
 	member_user_ids: z.array(z.string().trim().min(1)).min(1).max(50),
 });
 
+const removeMembersSchema = z.object({
+	member_user_ids: z.array(z.string().trim().min(1)).min(1).max(50),
+});
+
 const renameGroupSchema = z.object({
 	title: z.string().trim().min(1).max(80),
 });
@@ -308,6 +312,53 @@ conversationRoutes.post("/:conversationId/members", validateBody(addMembersSchem
 		notifyOnlineMembers(c.env, conversationId, "conversation.members", { conversation_id: conversationId }),
 	);
 	return c.json({ ok: true, conversation_id: conversationId });
+});
+
+conversationRoutes.post("/:conversationId/members/remove", validateBody(removeMembersSchema), async (c) => {
+	const auth = getAuth(c);
+	const conversationId = c.req.param("conversationId");
+	const { member_user_ids } = c.req.valid("json");
+	const db = c.get("db");
+
+	const membership = await assertMember(db, conversationId, auth.userId);
+	if (membership.role !== "owner") {
+		throw new ApiError(403, "forbidden");
+	}
+	const conv = await db
+		.select()
+		.from(conversations)
+		.where(eq(conversations.conversationId, conversationId))
+		.get();
+	if (!conv || conv.type !== "group") {
+		throw new ApiError(400, "invalid_request");
+	}
+
+	const targets = [...new Set(member_user_ids.filter((id) => id !== auth.userId))];
+	if (!targets.length) {
+		throw new ApiError(400, "invalid_request");
+	}
+
+	await db
+		.delete(conversationMembers)
+		.where(
+			and(
+				eq(conversationMembers.conversationId, conversationId),
+				inArray(conversationMembers.userId, targets),
+			),
+		);
+
+	const stub = c.env.CONVERSATIONS.get(c.env.CONVERSATIONS.idFromName(conversationId));
+	for (const removedUserId of targets) {
+		c.executionCtx.waitUntil(stub.disconnectUser(removedUserId).catch(() => {}));
+		const inbox = c.env.USER_INBOX.get(c.env.USER_INBOX.idFromName(removedUserId));
+		c.executionCtx.waitUntil(
+			inbox.pushEvent("conversation.members", { conversation_id: conversationId }).catch(() => {}),
+		);
+	}
+	c.executionCtx.waitUntil(
+		notifyOnlineMembers(c.env, conversationId, "conversation.members", { conversation_id: conversationId }),
+	);
+	return c.json({ ok: true, conversation_id: conversationId, removed_user_ids: targets });
 });
 
 conversationRoutes.patch("/:conversationId", validateBody(renameGroupSchema), async (c) => {

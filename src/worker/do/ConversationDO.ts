@@ -171,6 +171,14 @@ export class ConversationDO extends Server<Env> {
 		}
 	}
 
+	async disconnectUser(userId: string) {
+		for (const conn of this.getConnections<ConnState>()) {
+			if (conn.state?.userId === userId) {
+				conn.close(4403, "Removed from conversation");
+			}
+		}
+	}
+
 	private queryMessages(conversationId: string, cursor: number, limit: number, older = false): ConversationMessage[] {
 		const safeLimit = Math.min(Math.max(1, limit), MAX_SYNC_BATCH);
 		const rows = this.ctx.storage.sql
