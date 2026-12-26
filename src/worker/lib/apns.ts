@@ -100,7 +100,10 @@ export async function sendApnsPushToUser(
 	await Promise.allSettled(
 		results.map(async (row) => {
 			if (foreground.has(row.session_id)) return;
-			const topic = row.platform === "macos" ? MAC_BUNDLE_ID : IOS_BUNDLE_ID;
+			const topic =
+				row.platform === "macos"
+					? env.MAC_BUNDLE_ID?.trim() || MAC_BUNDLE_ID
+					: env.IOS_BUNDLE_ID?.trim() || IOS_BUNDLE_ID;
 			const host =
 				row.apns_env === "sandbox" ? "https://api.sandbox.push.apple.com" : "https://api.push.apple.com";
 			const res = await fetch(`${host}/3/device/${row.apns_token}`, {

@@ -23,6 +23,8 @@ export interface Env {
 	APNS_KEY_ID?: string;
 	APNS_TEAM_ID?: string;
 	APPLE_TEAM_ID?: string;
+	IOS_BUNDLE_ID?: string;
+	MAC_BUNDLE_ID?: string;
 }
 
 export interface AuthContext {

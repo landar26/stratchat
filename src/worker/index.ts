@@ -44,17 +44,18 @@ app.route("/api/v1/friends", friendRoutes);
 app.route("/api/v1/conversations", conversationRoutes);
 app.get("/.well-known/apple-app-site-association", (c) => {
 	const teamId = c.env.APPLE_TEAM_ID?.trim() || c.env.APNS_TEAM_ID?.trim() || "";
+	const iosBundleId = c.env.IOS_BUNDLE_ID?.trim() || IOS_BUNDLE_ID;
+	const macBundleId = c.env.MAC_BUNDLE_ID?.trim() || MAC_BUNDLE_ID;
 	return c.json({
 		applinks: {
-			details: [
-				{
-					appIDs: [
-						`${teamId}.${IOS_BUNDLE_ID}`,
-						`${teamId}.${MAC_BUNDLE_ID}`,
-					],
-					components: [{ "/": "/u/*" }],
-				},
-			],
+			details: teamId
+				? [
+						{
+							appIDs: [`${teamId}.${iosBundleId}`, `${teamId}.${macBundleId}`],
+							components: [{ "/": "/u/*" }],
+						},
+					]
+				: [],
 		},
 	});
 });
