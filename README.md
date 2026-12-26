@@ -12,9 +12,9 @@ Web 客户端和 Cloudflare Worker 共用消息协议。Apple 客户端位于同
 
 ## 语言
 
-Web 默认按浏览器的语言偏好匹配简体中文、繁体中文或英文，未匹配时使用英文。在「设置 → 语言」中选择的语言保存在当前浏览器。界面文案以简体中文为键，翻译位于 `src/react-app/zh-Hant.json` 和 `src/react-app/en.json`。用户输入的昵称、群名和消息保持原文。
+Web 默认按浏览器的语言偏好匹配简体中文、繁体中文或英文，未匹配时使用英文。在「设置 → 语言」中选择的语言保存在当前浏览器。界面文案统一使用语义化英文 key，三语翻译分别位于 `src/react-app/zh-Hans.json`、`src/react-app/zh-Hant.json` 和 `src/react-app/en.json`，并在编译期校验三份词表键集一致。用户输入的昵称、群名和消息保持原文。
 
-接口通过 `code` 返回错误码。新增错误时同步更新 `src/shared/errors.ts`、Web 词典和 Apple 字符串目录中的 `error.<code>`。验证码邮件使用发送请求中的语言，推送使用每个登录会话注册 APNs 时提交的语言。
+接口通过 `code` 返回错误码。新增错误时同步更新 `src/shared/errors.ts`、Web 三语词典和 Apple 字符串目录中的 `error.<code>`。验证码邮件使用发送请求中的语言，推送使用每个登录会话注册 APNs 时提交的语言。
 
 ## 数据与同步
 
@@ -61,3 +61,13 @@ iOS、macOS 和 Web 播放原视频时按需读取 512 KiB 的分段，支持从
 播放器通过同一个 R2 签名地址发起单段 HTTP Range 请求。收到 401 或 403 时重新获取地址并重试一次。每段必须返回 206，长度必须与请求范围相符。开发环境的本地 Worker 支持指定区间、开放结尾、末尾字节和越界 416 响应。
 
 Web 通过 HTTPS 或 localhost 下的 `/video-stream.js` Service Worker 将浏览器的播放请求转给当前页面。仅处理 `/__stratchat_video/` 下的临时地址。无法注册时，浏览器直接播放签名地址，这种模式不提供应用层分段缓存。部署时请确保该脚本能以 JavaScript 类型加载，R2 CORS 允许 Web 来源的 GET 和 Range 请求，建议公开 Content-Range 响应头。视频格式和编码需受当前设备支持，无需转码或更改历史消息。
+
+## 自托管部署配置
+
+1. 在 `wrangler.json` 中替换 `d1_databases[0].database_id`（`YOUR_D1_DATABASE_ID`）为你自己的 Cloudflare D1 数据库 ID，并按需修改 `routes` 域名。
+2. 从 `.prod.vars.example` 生成 `.prod.vars`（`npm run secrets:init`），填写 `SESSION_SECRET`、`RESEND_API_KEY`、`EMAIL_FROM`、R2 签名凭据以及 Apple 推送与 Universal Links 配置（`APPLE_TEAM_ID`、`IOS_BUNDLE_ID`、`MAC_BUNDLE_ID`、`APNS_*`）。
+3. 执行 `npm run secrets:push` 推送密钥，然后运行 `bash scripts/deploy.sh` 完成构建、远程 D1 迁移与部署。
+
+## License
+
+本项目基于 [MIT License](./LICENSE) 开源。
